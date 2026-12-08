@@ -2,6 +2,22 @@
 
 All notable changes to Kremis are documented in this file.
 
+## [0.21.7] - 2026-12-08
+
+### Bug Fixes
+
+- *(cli)* Export failed on a bare output file name ([`e44d366`](https://github.com/TyKolt/kremis/commit/e44d366aca2d025b69ce163831b5d19fb0452d28))
+
+### Documentation
+
+- *(mcp)* The protocol line pinned an rmcp minor it could not keep ([`b730630`](https://github.com/TyKolt/kremis/commit/b7306309ab79a89c78150f7d926ed853e768f681))
+
+### Dependencies
+
+- *(deps)* Bump serde_json 1.0.154 -> 1.0.157, url 2.5.8 -> 2.5.9, cookie 0.18.2 -> 0.18.3 (RUSTSEC-2026-0592, -0594, -0649, -0650, -0659) ([#130](https://github.com/TyKolt/kremis/issues/130)) ([`afd3ff6`](https://github.com/TyKolt/kremis/commit/afd3ff6be70aba1f02da321084a6f23847693908))
+- *(core)* Move to redb 5.0 ([#131](https://github.com/TyKolt/kremis/issues/131)) ([`f87d3c2`](https://github.com/TyKolt/kremis/commit/f87d3c29727099726bb42c389e2c4a74bb658ae5))
+- *(deps)* Bump the rust-all-updates group across 1 directory with 5 updates ([#132](https://github.com/TyKolt/kremis/issues/132)) ([`88a9a31`](https://github.com/TyKolt/kremis/commit/88a9a31dc5a95b61e3a6aec8518da8232e12e56f))
+
 ## [0.21.6] - 2026-11-19
 
 ### Bug Fixes
