@@ -18,8 +18,8 @@
 use crate::graph::{self, Adjacency, GraphStore};
 use crate::{Artifact, Attribute, EdgeWeight, EntityId, KremisError, Node, NodeId, Signal, Value};
 use redb::{
-    Database, ReadOnlyTable, ReadableDatabase, ReadableTable, ReadableTableMetadata,
-    TableDefinition,
+    CompactionMode, Database, ReadOnlyTable, ReadableDatabase, ReadableTable,
+    ReadableTableMetadata, TableDefinition,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -174,7 +174,7 @@ impl RedbGraph {
     /// Compact the database (optional optimization).
     pub fn compact(&mut self) -> Result<(), KremisError> {
         self.db
-            .compact()
+            .compact(CompactionMode::Balanced)
             .map_err(|e| KremisError::IoError(e.to_string()))?;
         Ok(())
     }
