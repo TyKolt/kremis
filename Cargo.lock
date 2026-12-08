@@ -1481,7 +1481,7 @@ dependencies = [
 
 [[package]]
 name = "kremis"
-version = "0.21.6"
+version = "0.21.7"
 dependencies = [
  "axum",
  "axum-test",
@@ -1504,7 +1504,7 @@ dependencies = [
 
 [[package]]
 name = "kremis-core"
-version = "0.21.6"
+version = "0.21.7"
 dependencies = [
  "blake3",
  "criterion",
@@ -1518,7 +1518,7 @@ dependencies = [
 
 [[package]]
 name = "kremis-mcp"
-version = "0.21.6"
+version = "0.21.7"
 dependencies = [
  "reqwest",
  "rmcp",

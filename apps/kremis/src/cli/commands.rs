@@ -73,8 +73,13 @@ fn validate_file_path(path: &std::path::Path) -> Result<PathBuf, KremisError> {
 ///
 /// For output files, we validate the parent directory exists and is writable.
 fn validate_output_path(path: &std::path::Path) -> Result<PathBuf, KremisError> {
-    // Get parent directory
-    let parent = path.parent().unwrap_or(std::path::Path::new("."));
+    // Get parent directory. For a bare file name such as `graph.bin`,
+    // `Path::parent()` returns `Some("")`, not `None`, and an empty path does
+    // not canonicalize: it means the current directory.
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => std::path::Path::new("."),
+    };
 
     // Canonicalize parent to resolve ".." and symlinks
     let canonical_parent = parent.canonicalize().map_err(|e| {
@@ -1038,5 +1043,28 @@ pub fn save_session(session: &Session, db_path: &PathBuf) -> Result<(), KremisEr
         std::fs::write(db_path, &data)
             .map_err(|e| KremisError::SerializationError(format!("Write db: {}", e)))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_output_path;
+    use std::path::Path;
+
+    /// `kremis export -o graph.bin`, the form the CLI docs show. A bare file
+    /// name has an empty parent, which stands for the current directory.
+    #[test]
+    fn output_path_accepts_bare_file_name() {
+        let bare = validate_output_path(Path::new("graph.bin")).expect("bare file name");
+        let dotted = validate_output_path(Path::new("./graph.bin")).expect("./ file name");
+        assert_eq!(bare, dotted);
+        assert!(bare.is_absolute());
+    }
+
+    /// The parent directory still has to exist.
+    #[test]
+    fn output_path_rejects_missing_directory() {
+        let result = validate_output_path(Path::new("no-such-directory-kremis-test/graph.bin"));
+        assert!(result.is_err());
     }
 }
