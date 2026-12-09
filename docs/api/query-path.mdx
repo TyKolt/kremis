@@ -16,6 +16,11 @@ Uses DFS with backtracking to find the simple path with maximum total weight bet
   The search is bounded: it stops at depth 100 or after 50,000 node visits, whichever
   comes first, and returns the strongest path found within those bounds. On dense graphs
   that path may not be the strongest one overall.
+
+  The bounds limit which path is returned, never whether one is. If the bounded search
+  finds no path, an exact breadth-first reachability pass decides whether one exists and
+  returns the path with the fewest hops. `no_path` is reported only when no path connects
+  the two nodes, never because the search ran out of budget.
 </Note>
 
 ## Request

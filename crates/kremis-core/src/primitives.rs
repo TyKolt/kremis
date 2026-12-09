@@ -48,7 +48,9 @@ pub const MAX_TRAVERSAL_DEPTH: usize = 100;
 ///
 /// Bounds the total work done by the DFS, preventing exponential blowup
 /// on dense graphs where depth alone is insufficient.
-/// When exhausted, the algorithm returns the best path found so far.
+/// When exhausted, the algorithm returns the best path found so far. If it
+/// found none, an exact reachability pass decides whether a path exists, so
+/// an exhausted budget is never reported as an absent path.
 pub const MAX_VISIT_COUNT: usize = 50_000;
 
 // =============================================================================

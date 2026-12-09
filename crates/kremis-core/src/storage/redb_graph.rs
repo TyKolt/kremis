@@ -1206,6 +1206,73 @@ mod tests {
     }
 
     #[test]
+    fn strongest_path_reaches_past_the_depth_bound() {
+        // One chain, one edge longer than the depth bound: the path exists and
+        // must not be reported absent. The reverse direction has no path.
+        let temp = tempdir().expect("temp dir");
+        let mut graph = RedbGraph::open(temp.path().join("test.redb")).expect("open db");
+
+        let len = crate::primitives::MAX_TRAVERSAL_DEPTH + 2;
+        let mut nodes = Vec::new();
+        for i in 0..len as u64 {
+            nodes.push(graph.insert_node(EntityId(i)).expect("insert node"));
+        }
+        for pair in nodes.windows(2) {
+            graph
+                .insert_edge(pair[0], pair[1], EdgeWeight::new(1))
+                .expect("edge");
+        }
+        let first = *nodes.first().expect("non-empty");
+        let last = *nodes.last().expect("non-empty");
+
+        assert_eq!(
+            graph.strongest_path(first, last).expect("path"),
+            Some(nodes.clone())
+        );
+        assert_eq!(graph.strongest_path(last, first).expect("path"), None);
+    }
+
+    #[test]
+    fn strongest_path_reaches_past_the_visit_budget() {
+        // A directed clique on the lower node ids absorbs the whole visit
+        // budget before the two-edge route start -> mid -> end is tried.
+        let temp = tempdir().expect("temp dir");
+        let mut graph = RedbGraph::open(temp.path().join("test.redb")).expect("open db");
+
+        let mut clique = Vec::new();
+        for i in 0..12 {
+            clique.push(graph.insert_node(EntityId(i)).expect("insert node"));
+        }
+        for &a in &clique {
+            for &b in &clique {
+                if a != b {
+                    graph.insert_edge(a, b, EdgeWeight::new(1)).expect("edge");
+                }
+            }
+        }
+        let start = graph.insert_node(EntityId(100)).expect("insert node");
+        let mid = graph.insert_node(EntityId(101)).expect("insert node");
+        let end = graph.insert_node(EntityId(102)).expect("insert node");
+        let island = graph.insert_node(EntityId(103)).expect("insert node");
+        let entry = *clique.first().expect("non-empty");
+        graph
+            .insert_edge(start, entry, EdgeWeight::new(1))
+            .expect("edge");
+        graph
+            .insert_edge(start, mid, EdgeWeight::new(1))
+            .expect("edge");
+        graph
+            .insert_edge(mid, end, EdgeWeight::new(1))
+            .expect("edge");
+
+        assert_eq!(
+            graph.strongest_path(start, end).expect("path"),
+            Some(vec![start, mid, end])
+        );
+        assert_eq!(graph.strongest_path(start, island).expect("path"), None);
+    }
+
+    #[test]
     fn intersect_finds_common() {
         let temp = tempdir().expect("temp dir");
         let db_path = temp.path().join("test.redb");

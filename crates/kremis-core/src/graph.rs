@@ -98,6 +98,12 @@ pub trait GraphStore {
     /// path found within those bounds, which on dense graphs may not be the
     /// strongest path overall.
     ///
+    /// The bounds limit which path is returned, never whether one is. When the
+    /// bounded search finds none, an exact breadth-first reachability pass
+    /// decides whether a path exists and returns the fewest-hop one. `Ok(None)`
+    /// therefore means that no path connects the two nodes, or that one of
+    /// them is not in the graph — never that the search ran out of budget.
+    ///
     /// [`MAX_TRAVERSAL_DEPTH`]: crate::primitives::MAX_TRAVERSAL_DEPTH
     /// [`MAX_VISIT_COUNT`]: crate::primitives::MAX_VISIT_COUNT
     fn strongest_path(
@@ -311,7 +317,59 @@ pub(crate) fn strongest_path_in<A: Adjacency + ?Sized>(
         &mut visit_budget,
     )?;
 
-    Ok(best_path)
+    match best_path {
+        Some(path) => Ok(Some(path)),
+        None => reachable_path_in(store, start, end),
+    }
+}
+
+/// Exact reachability: the fewest-hop directed path from `start` to `end`, or
+/// `None` when no path connects them.
+///
+/// `strongest_path` falls back to this when its bounded search comes back
+/// empty. That search answers "which path is strongest"; it cannot answer "is
+/// there a path", because a bound may have stopped it before it reached `end`.
+/// Reporting that as absence would certify a path that exists as missing.
+///
+/// Breadth-first with a visited set: every node is expanded at most once, so
+/// the work is bounded by the size of the graph rather than by the number of
+/// simple paths. It carries no depth or visit bound on purpose — a bound here
+/// would turn "the search stopped" back into "there is no path".
+///
+/// Callers guarantee that both nodes exist and that `start != end`.
+pub(crate) fn reachable_path_in<A: Adjacency + ?Sized>(
+    store: &A,
+    start: NodeId,
+    end: NodeId,
+) -> Result<Option<Vec<NodeId>>, KremisError> {
+    let mut parent: BTreeMap<NodeId, NodeId> = BTreeMap::new();
+    let mut queue = VecDeque::new();
+    queue.push_back(start);
+
+    while let Some(current) = queue.pop_front() {
+        for (neighbor, _weight) in store.neighbors(current)? {
+            // `start` never gets a parent, so the walk back below ends there.
+            if neighbor == start || parent.contains_key(&neighbor) {
+                continue;
+            }
+            parent.insert(neighbor, current);
+
+            if neighbor == end {
+                let mut path = vec![end];
+                let mut node = end;
+                while let Some(&previous) = parent.get(&node) {
+                    path.push(previous);
+                    node = previous;
+                }
+                path.reverse();
+                return Ok(Some(path));
+            }
+
+            queue.push_back(neighbor);
+        }
+    }
+
+    Ok(None)
 }
 
 /// DFS helper for the default `strongest_path` implementation.
@@ -786,7 +844,12 @@ impl GraphStore for Graph {
             &mut visit_budget,
         );
 
-        Ok(best_path)
+        // An empty result from the bounded search is not yet an absence: see
+        // `reachable_path_in`.
+        match best_path {
+            Some(path) => Ok(Some(path)),
+            None => reachable_path_in(&Store(self), start, end),
+        }
     }
 
     fn node_count(&self) -> Result<usize, KremisError> {
@@ -1359,6 +1422,73 @@ mod tests {
         let p = path.expect("should find a path");
         assert_eq!(*p.first().expect("non-empty"), start);
         assert_eq!(*p.last().expect("non-empty"), end);
+    }
+
+    #[test]
+    fn strongest_path_reaches_past_the_depth_bound() {
+        // One chain, one edge longer than the depth bound. The bounded search
+        // cannot reach its end; the path exists and must not be reported absent.
+        let mut graph = Graph::new();
+        let len = crate::primitives::MAX_TRAVERSAL_DEPTH + 2;
+        let mut nodes = Vec::new();
+        for i in 0..len as u64 {
+            nodes.push(graph.insert_node(EntityId(i)).expect("insert"));
+        }
+        for pair in nodes.windows(2) {
+            graph
+                .insert_edge(pair[0], pair[1], EdgeWeight::new(1))
+                .expect("edge");
+        }
+        let first = *nodes.first().expect("non-empty");
+        let last = *nodes.last().expect("non-empty");
+
+        assert_eq!(
+            graph.strongest_path(first, last).expect("path"),
+            Some(nodes.clone())
+        );
+        // Edges are one-way: the reverse has no path at any length.
+        assert_eq!(graph.strongest_path(last, first).expect("path"), None);
+    }
+
+    #[test]
+    fn strongest_path_reaches_past_the_visit_budget() {
+        // A directed clique sits on the lower node ids, so the bounded search
+        // enters it first and spends the whole visit budget there, before it
+        // ever tries the two-edge route start -> mid -> end.
+        let mut graph = Graph::new();
+        let mut clique = Vec::new();
+        for i in 0..12 {
+            clique.push(graph.insert_node(EntityId(i)).expect("insert"));
+        }
+        for &a in &clique {
+            for &b in &clique {
+                if a != b {
+                    graph.insert_edge(a, b, EdgeWeight::new(1)).expect("edge");
+                }
+            }
+        }
+        let start = graph.insert_node(EntityId(100)).expect("insert");
+        let mid = graph.insert_node(EntityId(101)).expect("insert");
+        let end = graph.insert_node(EntityId(102)).expect("insert");
+        let island = graph.insert_node(EntityId(103)).expect("insert");
+        let entry = *clique.first().expect("non-empty");
+        graph
+            .insert_edge(start, entry, EdgeWeight::new(1))
+            .expect("edge");
+        graph
+            .insert_edge(start, mid, EdgeWeight::new(1))
+            .expect("edge");
+        graph
+            .insert_edge(mid, end, EdgeWeight::new(1))
+            .expect("edge");
+
+        assert_eq!(
+            graph.strongest_path(start, end).expect("path"),
+            Some(vec![start, mid, end])
+        );
+        // Nothing points at `island`: absent, and still reported absent when
+        // the budget runs out first.
+        assert_eq!(graph.strongest_path(start, island).expect("path"), None);
     }
 
     #[test]

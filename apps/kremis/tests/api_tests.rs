@@ -1572,6 +1572,105 @@ async fn test_certify_lookup_absent_is_proof_of_absence() {
     assert!(cert.is_proof_of_absence());
 }
 
+/// A single chain one edge longer than the depth bound of the strongest-path
+/// search: entity `i` links to entity `i + 1`. Returns the last entity id.
+fn create_long_chain_server() -> (TestServer, TestGuard, u64) {
+    use kremis_core::primitives::MAX_TRAVERSAL_DEPTH;
+    use kremis_core::{Attribute, EntityId, Signal, Value};
+
+    let guard = AUTH_TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: Tests run sequentially under AUTH_TEST_MUTEX, so no concurrent env access.
+    unsafe { std::env::remove_var("KREMIS_API_KEY") };
+
+    let last_entity = MAX_TRAVERSAL_DEPTH as u64 + 1;
+    let signals: Vec<Signal> = (0..=last_entity)
+        .map(|i| Signal::new(EntityId(i), Attribute::new("link"), Value::new("next")))
+        .collect();
+
+    let mut session = Session::new();
+    session.ingest_sequence(&signals).unwrap();
+
+    let state = AppState::new(session);
+    let router = create_router(state);
+    (
+        TestServer::new(router),
+        TestGuard { _guard: guard },
+        last_entity,
+    )
+}
+
+#[tokio::test]
+async fn test_certify_path_past_depth_bound_is_not_proof_of_absence() {
+    let (server, _guard, last_entity) = create_long_chain_server();
+
+    let first: QueryResponse = server
+        .post("/query")
+        .json(&QueryRequest::Lookup { entity_id: 0 })
+        .await
+        .json();
+    let last: QueryResponse = server
+        .post("/query")
+        .json(&QueryRequest::Lookup {
+            entity_id: last_entity,
+        })
+        .await
+        .json();
+    let (first, last) = (first.path[0], last.path[0]);
+
+    // Forward: the chain exists, one edge past the depth bound. It must be
+    // found, and a certificate for it must not claim absence.
+    let found: QueryResponse = server
+        .post("/query")
+        .json(&QueryRequest::StrongestPath {
+            start: first,
+            end: last,
+        })
+        .await
+        .json();
+    assert!(found.found, "a path that exists must be found");
+    assert_eq!(found.path.len() as u64, last_entity + 1);
+    assert!(found.diagnostic.is_none());
+
+    let cert: CertifyResponse = server
+        .post("/certify")
+        .json(&QueryRequest::StrongestPath {
+            start: first,
+            end: last,
+        })
+        .await
+        .json();
+    assert!(cert.found);
+    assert!(
+        !cert.proof_of_absence,
+        "a path that exists must never be certified as absent"
+    );
+    assert_eq!(cert.grounding, "inference");
+
+    // Backward: edges are one-way, so there is no path at any length. This is
+    // the absence a certificate may claim.
+    let missing: QueryResponse = server
+        .post("/query")
+        .json(&QueryRequest::StrongestPath {
+            start: last,
+            end: first,
+        })
+        .await
+        .json();
+    assert!(!missing.found);
+    assert_eq!(missing.diagnostic, Some("no_path".to_string()));
+
+    let absent: CertifyResponse = server
+        .post("/certify")
+        .json(&QueryRequest::StrongestPath {
+            start: last,
+            end: first,
+        })
+        .await
+        .json();
+    assert!(!absent.found);
+    assert!(absent.proof_of_absence);
+}
+
 #[tokio::test]
 async fn test_certify_rejects_properties_query() {
     let (server, _guard) = create_populated_test_server();

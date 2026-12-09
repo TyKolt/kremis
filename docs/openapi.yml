@@ -2,7 +2,7 @@ openapi: 3.1.0
 
 info:
   title: Kremis API
-  version: 0.21.7
+  version: 0.21.8
   description: |
     Kremis is a deterministic, graph-based memory engine for AI agents.
 
@@ -67,7 +67,7 @@ paths:
                 $ref: "#/components/schemas/HealthResponse"
               example:
                 status: ok
-                version: "0.21.7"
+                version: "0.21.8"
         "429":
           $ref: "#/components/responses/TooManyRequests"
 
@@ -724,7 +724,7 @@ components:
         version:
           type: string
           description: Server version (semver).
-          example: "0.21.7"
+          example: "0.21.8"
 
     # -------------------------------------------------------------------------
     # Graph state
@@ -1052,6 +1052,11 @@ components:
         The search stops at depth 100 or after 50,000 node visits, whichever comes
         first, and returns the strongest path found within those bounds. On dense
         graphs that path may not be the strongest one overall.
+
+        The bounds limit which path is returned, never whether one is. If the
+        bounded search finds no path, an exact breadth-first reachability pass
+        decides whether one exists and returns the path with the fewest hops.
+        `no_path` is reported only when no path connects the two nodes.
       required: [type, start, end]
       properties:
         type:
