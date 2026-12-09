@@ -2,6 +2,12 @@
 
 All notable changes to Kremis are documented in this file.
 
+## [0.21.8] - 2026-12-09
+
+### Bug Fixes
+
+- *(core)* Strongest_path reported an existing path as absent at its search bounds ([`f9a9996`](https://github.com/TyKolt/kremis/commit/f9a999630185f529a281cf74cf9de94eb12bf126))
+
 ## [0.21.7] - 2026-12-08
 
 ### Bug Fixes
