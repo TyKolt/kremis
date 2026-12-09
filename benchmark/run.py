@@ -213,14 +213,20 @@ def free_port() -> int:
 
 
 def find_binary() -> Path:
+    """Build on every run, and let cargo decide whether anything changed.
+
+    Building only when the binary was missing meant that after a source change
+    the benchmark measured the previous build — every number printed, none of
+    them about the code in the tree. An up-to-date build is a no-op.
+    """
     exe = "kremis.exe" if sys.platform == "win32" else "kremis"
     path = ROOT / "target" / "release" / exe
     if not path.exists():
-        print("building kremis (release) — first run only, a few minutes...")
-        subprocess.run(
-            ["cargo", "build", "--release", "-p", "kremis"],
-            cwd=ROOT, check=True,
-        )
+        print("building kremis (release) — a few minutes on the first run...")
+    subprocess.run(
+        ["cargo", "build", "--release", "-p", "kremis"],
+        cwd=ROOT, check=True,
+    )
     if not path.exists():
         sys.exit(f"could not find or build {path}")
     return path
