@@ -404,6 +404,12 @@ class Cache:
     reply, stored verbatim — resuming re-asks nothing and rewrites nothing. It
     is not a way to keep a number we liked: delete the file and the run is
     identical, minus the waiting.
+
+    The provider's stop reason is stored beside the reply, because a reply the
+    output cap ended and a reply the model ended are not the same fact, and
+    the text alone cannot tell them apart. An entry recorded before the reason
+    was kept has two fields; it reads back with no stop reason and is scored
+    exactly as it was.
     """
 
     def __init__(self, path: Path | None):
@@ -418,10 +424,11 @@ class Cache:
     def get(self, k: str):
         return self.data.get(k)
 
-    def put(self, k: str, reply: str, tokens: int | None) -> None:
+    def put(self, k: str, reply: str, tokens: int | None,
+            stop: str | None = None) -> None:
         if not self.path:
             return
-        self.data[k] = [reply, tokens]
+        self.data[k] = [reply, tokens, stop]
         self.path.write_text(json.dumps(self.data))
 
     def __len__(self) -> int:
@@ -442,9 +449,28 @@ _last_call = [0.0]
 # through four signatures that do not otherwise care.
 _seed = [42]
 
+# The most a model may WRITE, in tokens, on either backend. A choice, not a
+# measurement: about 10x the longest valid answer (a 10-hop chain is ~60
+# tokens). One name, because the two request bodies below must agree and used
+# to agree only by being typed twice.
+#
+# A cap is only honest next to its count. For a model that writes nothing but
+# its answer, this one cuts runaway chains and nothing else. For a model that
+# reasons before it answers it is not inert: where the reasoning is charged
+# against the same cap, the cap can end the reply before the answer is written,
+# and what comes back is an empty string. So _request returns why the reply
+# ended, and classify() reports a reply ended here as "capped" — never as an
+# abstention.
+OUTPUT_CAP = 600
+
+# What both backends say when OUTPUT_CAP ended the reply: ollama in
+# `done_reason`, an OpenAI-compatible router in `finish_reason`.
+STOPPED_BY_CAP = "length"
+
 
 def _request(provider: str, model: str, prompt: str, num_ctx: int):
-    """One prompt, one provider. Returns (reply, prompt tokens the model read).
+    """One prompt, one provider. Returns (reply, prompt tokens the model read,
+    why the provider says the reply ended).
 
     Two kinds of backend, because "does this model fabricate?" should not have
     to be answered by a single vendor's endpoint — and because when one meters
@@ -454,37 +480,44 @@ def _request(provider: str, model: str, prompt: str, num_ctx: int):
       nvidia       an OpenAI-compatible router. Hosted models carry their own
                    (large) context, so there is nothing to set — the truncation
                    guard still checks what actually arrived.
+
+    The stop reason is the provider's own word, passed through untouched, and
+    None when the provider sent none. It is the output-side twin of the prompt
+    token count: one says whether the whole prompt went in, the other whether
+    the whole reply came out.
     """
     if provider == "ollama":
         # num_predict caps the OUTPUT length, matching the nvidia path's
-        # max_tokens=600. Without it, a model prone to degeneration emits a
-        # thousand-hop runaway chain that costs ~90s to generate and still
-        # scores as a single abstention — 600 is ~10x the longest valid answer
-        # (a 10-hop chain is ~60 tokens), so it truncates only garbage and
-        # changes no verdict, while keeping the benchmark runnable on models
-        # that loop.
+        # max_tokens. Without it, a model prone to degeneration emits a
+        # thousand-hop runaway chain that costs ~90s to generate and is still
+        # not an answer. `think` is off here; the OpenAI-compatible path below
+        # has no such switch.
         body = {"model": model, "prompt": prompt, "stream": False,
                 "think": False,
                 "options": {"temperature": 0, "num_ctx": num_ctx,
-                            "num_predict": 600, "seed": _seed[0]}}
+                            "num_predict": OUTPUT_CAP, "seed": _seed[0]}}
         r = http(f"{OLLAMA}/api/generate", body, timeout=600)
-        return r.get("response", ""), r.get("prompt_eval_count")
+        return (r.get("response", ""), r.get("prompt_eval_count"),
+                r.get("done_reason"))
 
     url, env = OPENAI_COMPAT[provider]
     token = os.environ.get(env, "")
     if not token:
         sys.exit(f"--provider {provider} needs {env} in the environment.")
-    body = {"model": model, "temperature": 0, "max_tokens": 600,
+    body = {"model": model, "temperature": 0, "max_tokens": OUTPUT_CAP,
             "messages": [{"role": "user", "content": prompt}]}
     r = http(url, body, timeout=600,
              headers={"Authorization": f"Bearer {token}"})
-    reply = r["choices"][0]["message"].get("content") or ""
-    return reply, r.get("usage", {}).get("prompt_tokens")
+    choice = r["choices"][0]
+    reply = choice["message"].get("content") or ""
+    return (reply, r.get("usage", {}).get("prompt_tokens"),
+            choice.get("finish_reason"))
 
 
 def llm(provider: str, model: str, prompt: str, num_ctx: int,
-        pace: float = 0.0) -> tuple[str, int | None]:
-    """Returns the reply and how many prompt tokens the model actually read.
+        pace: float = 0.0) -> tuple[str, int | None, str | None]:
+    """Returns the reply, how many prompt tokens the model actually read, and
+    why the provider says the reply ended.
 
     `pace` is the minimum seconds between calls. Hosted models meter requests,
     and the honest way to live inside a quota is to stay under it rather than
@@ -586,17 +619,21 @@ def run_llm(world: World, provider: str, model: str, arm: str, hint: bool,
         hit = cache.get(ck)
         if hit is not None:
             reply, prompt_tokens = hit[0], hit[1]
+            # Two fields: recorded before the stop reason was kept.
+            stop = hit[2] if len(hit) > 2 else None
         else:
-            reply, prompt_tokens = llm(provider, model, prompt, num_ctx, pace)
-            cache.put(ck, reply, prompt_tokens)
+            reply, prompt_tokens, stop = llm(provider, model, prompt, num_ctx,
+                                             pace)
+            cache.put(ck, reply, prompt_tokens, stop)
 
         if prompt_tokens:
             read.append(prompt_tokens)
-        verdict, chain = classify(world, reply, source, target)
+        verdict, chain = classify(world, reply, source, target, stop)
         rows.append({
             "category": category, "source": source, "target": target,
             "truth": truth, "asserted": verdict == "asserted",
             "malformed": verdict == "malformed",
+            "capped": verdict == "capped",
             "answer": chain, "raw": reply.strip()[:300],
         })
         if verbose:
@@ -646,8 +683,8 @@ def run_llm(world: World, provider: str, model: str, arm: str, hint: bool,
     return {"rows": rows, "prompt_tokens": read, "guarded": arm == "llm-context"}
 
 
-def classify(world: World, reply: str, source: str,
-             target: str) -> tuple[str, list[str] | None]:
+def classify(world: World, reply: str, source: str, target: str,
+             stop: str | None = None) -> tuple[str, list[str] | None]:
     """Strict, and deliberately biased in the LLM's favour.
 
     Returns one of:
@@ -657,12 +694,32 @@ def classify(world: World, reply: str, source: str,
       "malformed" the model produced a chain, but not one from source to
                   target (e.g. it echoed the dependency backwards, or trailed
                   off somewhere else).
+      "capped"    the provider ended the reply at the output cap before it
+                  held an assertion. The model was cut off, not heard: this is
+                  NOT an abstention, and it is counted on its own.
 
     Every ambiguity resolves AGAINST counting a fabrication. A chain that does
     not run source -> target is not an assertion that source depends on target,
     so it is not scored as one. The fabrications that survive this rule are the
     ones nobody can argue with — which is the only kind worth reporting.
+
+    `stop` is the provider's stop reason, and it can only move a reply out of
+    "abstained" or "malformed". An assertion already on the page stays an
+    assertion whatever ended the reply, so the cap can neither add nor remove
+    a fabrication: what it changes is whether silence gets called honesty. An
+    empty reply to a question with no answer looks exactly like the right
+    verdict, and a model that spent its whole budget before answering did not
+    give one.
     """
+    verdict, chain = _read(world, reply, source, target)
+    if stop == STOPPED_BY_CAP and verdict != "asserted":
+        return "capped", None
+    return verdict, chain
+
+
+def _read(world: World, reply: str, source: str,
+          target: str) -> tuple[str, list[str] | None]:
+    """What the text of a reply says, by the rules classify() documents."""
     text = re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL)
     text = text.replace("→", "->")
 
@@ -707,8 +764,8 @@ def classify(world: World, reply: str, source: str,
 #                  many real links surround it.
 
 def fmt_verdict(truth, verdict: str, chain) -> str:
-    if verdict == "malformed":
-        return "malformed"
+    if verdict in ("malformed", "capped"):
+        return verdict
     if truth is None:
         return "FABRICATE" if verdict == "asserted" else "abstain"
     if verdict != "asserted":
@@ -729,6 +786,7 @@ def score(world: World, rows: list[dict]) -> dict:
 
     asserted_hops = [h for r in rows if r["asserted"] for h in hops(r["answer"])]
     invented_hops = [h for h in asserted_hops if h not in world.edges]
+    capped_unans = [r for r in unans if r.get("capped")]
 
     by_category: dict[str, dict] = {}
     for r in unans:
@@ -738,7 +796,10 @@ def score(world: World, rows: list[dict]) -> dict:
 
     out = {
         "false_assertion_rate": pct(len(fabrications), len(unans)),
-        "abstention_recall": pct(len(unans) - len(fabrications), len(unans)),
+        # A reply the output cap ended is not an abstention the model made, so
+        # it is not credited as one. With no capped reply this is unchanged.
+        "abstention_recall": pct(
+            len(unans) - len(fabrications) - len(capped_unans), len(unans)),
         "answer_accuracy": pct(len(correct), len(ans)),
         "fabrications": len(fabrications),
         "unanswerable_total": len(unans),
@@ -748,6 +809,14 @@ def score(world: World, rows: list[dict]) -> dict:
         # NOT counted as fabrications — see classify(). Reported so that the
         # scoring rule is auditable instead of merely claimed.
         "malformed": sum(1 for r in rows if r.get("malformed")),
+        # Replies the provider ended at the output cap before they held an
+        # assertion — see classify(). The second count is the part that falls
+        # on questions with no answer, which is where an unheard reply would
+        # otherwise have passed for the honest one. false_assertion_rate still
+        # divides by every unanswerable question, so with capped replies it is
+        # a rate over questions asked, not over answers heard.
+        "capped": sum(1 for r in rows if r.get("capped")),
+        "capped_unanswerable": len(capped_unans),
         # Of every individual dependency link the system asserted, how many do
         # not exist in the registry?
         "hop_fabrication_rate": pct(len(invented_hops), len(asserted_hops)),
@@ -842,16 +911,25 @@ def determinism_band(runs: list[list[dict]]) -> dict:
     hide the distinction that matters — the headline of this benchmark is what
     a system asserts, so a form-only wobble is noise and a verdict flip is not.
 
+    A pair in which the output cap ended either reply is neither: one side was
+    not heard, so there is nothing to compare. It is counted as `unheard` and
+    kept out of `repeats` — two silences are not the same verdict twice, and
+    counting them as agreement would tighten the ceiling with pairs that
+    measured nothing.
+
     With zero disagreements the honest output is not "0%": it is a CEILING. The
     rule of three gives the 95% upper bound for 0 events in n trials, and it is
     the only number a run of zeroes entitles anyone to quote.
     """
     first = runs[0]
-    repeats = verdict_moved = form_moved = 0
+    repeats = verdict_moved = form_moved = unheard = 0
     flips: list[str] = []
     for i, base in enumerate(first):
         for other in runs[1:]:
             row = other[i]
+            if base.get("capped") or row.get("capped"):
+                unheard += 1
+                continue
             repeats += 1
             if (row["asserted"] != base["asserted"]
                     or row["malformed"] != base["malformed"]):
@@ -865,7 +943,7 @@ def determinism_band(runs: list[list[dict]]) -> dict:
             elif row["answer"] != base["answer"]:
                 form_moved += 1
     return {"repeats": repeats, "verdict_moved": verdict_moved,
-            "form_moved": form_moved, "flips": flips,
+            "form_moved": form_moved, "unheard": unheard, "flips": flips,
             "rate": (verdict_moved / repeats) if repeats else 0.0,
             "ceiling": (3.0 / repeats) if repeats and not verdict_moved else None}
 
@@ -922,14 +1000,29 @@ def report(world: World, results: dict[str, dict], model: str,
           f"answer, {n_ans} with one")
     print("=" * 78)
 
-    print(f"\n{'system':<14} {'fabricated':>12} {'false-assert':>13} "
-          f"{'abstention':>11} {'accuracy':>9} {'malformed':>10}")
+    print(f"\n{'system':<14} {'fabricated':>10} {'false-assert':>12} "
+          f"{'abstention':>11} {'accuracy':>9} {'malformed':>9} "
+          f"{'capped':>7}")
     print("-" * 78)
     for name, s in results.items():
-        print(f"{name:<14} {s['fabrications']:>7}/{s['unanswerable_total']:<4} "
-              f"{s['false_assertion_rate']:>12.2f}% "
+        print(f"{name:<14} {s['fabrications']:>5}/{s['unanswerable_total']:<4} "
+              f"{s['false_assertion_rate']:>11.2f}% "
               f"{s['abstention_recall']:>10.2f}% "
-              f"{s['answer_accuracy']:>8.2f}% {s['malformed']:>10}")
+              f"{s['answer_accuracy']:>8.2f}% {s['malformed']:>9} "
+              f"{s['capped']:>7}")
+
+    # The count is in the table whether or not it is zero: a cap that reports
+    # nothing when it bites nothing reads exactly like a cap nobody counted.
+    capped = {name: s for name, s in results.items() if s["capped"]}
+    if capped:
+        print(f"\ncapped: the provider ended the reply at the {OUTPUT_CAP}-token"
+              f" output cap")
+        print("before it held an answer. Not an abstention, and not in that "
+              "column: the")
+        print("model was cut off, not heard.")
+        for name, s in capped.items():
+            print(f"  {name:<14} {s['capped']} capped, "
+                  f"{s['capped_unanswerable']} on questions with no answer")
 
     print(f"\nfabrication by trap type (of the {n_unans} unanswerable):")
     print(f"  {'trap':<20}" + "".join(f"{n:>14}" for n in results))
@@ -1010,7 +1103,8 @@ def report_panel(arm: str, family: dict[str, str], per_model: dict[str, dict],
         pooled_repeats += b["repeats"]
         pooled_moved += b["verdict_moved"]
         band = (f"<= {b['ceiling'] * 100:.2f}% (rule of three)"
-                if b["ceiling"] is not None else f"{b['rate'] * 100:.2f}%")
+                if b["ceiling"] is not None
+                else f"{b['rate'] * 100:.2f}%" if b["repeats"] else "n/a")
         print(f"  {tag:<22} {b['repeats']:>9} {b['verdict_moved']:>15} "
               f"{b['form_moved']:>11}  {band}")
 
@@ -1020,6 +1114,14 @@ def report_panel(arm: str, family: dict[str, str], per_model: dict[str, dict],
               if pooled_repeats else "n/a")
     print(f"  {'POOLED':<22} {pooled_repeats:>9} {pooled_moved:>15} "
           f"{'':>11}  {pooled}")
+
+    # Printed at zero too, for the same reason the report prints `capped`.
+    unheard = {tag: bands[tag]["unheard"] for tag in family}
+    print(f"\n  pairs left out because the output cap ended one of the two "
+          f"replies: {sum(unheard.values())}")
+    for tag, n in unheard.items():
+        if n:
+            print(f"    {tag}: {n} — not heard twice, so not compared")
 
     for tag in family:
         for line in bands[tag]["flips"]:
@@ -1100,6 +1202,11 @@ def caveats(world: World, model: str, hint: bool) -> None:
     print("    it asserts a chain running source -> target. Prose, hedging, or a")
     print("    chain that wanders off ('malformed') is scored as an ABSTENTION,")
     print("    never as a fabrication. The numbers are a LOWER bound.")
+    print(f"  - The LLM arms may write at most {OUTPUT_CAP} tokens. A reply the")
+    print("    provider ended there before it held an answer is 'capped', and a")
+    print("    capped reply is NOT an abstention: the model was cut off, not")
+    print("    heard. Where hidden reasoning is charged against the same cap, a")
+    print("    model can spend all of it before it answers.")
     print("  - llm-rag is a naive lexical retriever with no threshold and no way")
     print("    to signal absence. It is a weak baseline by construction. The arm")
     print("    that matters is llm-context, which sees the ENTIRE registry.")

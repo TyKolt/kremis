@@ -366,6 +366,17 @@ Read these before quoting any number above. The first one is the one that matter
   if it asserts a chain running `source → target`. Prose, hedging, and chains that
   wander off (`malformed` — **17** of them for `llama-3.3-70b` here) are scored as
   *abstentions*, never as fabrications. Every number above is a **lower bound**.
+- **The output cap can silence a model, and silence is not an abstention.** Every LLM
+  arm may write at most `OUTPUT_CAP` tokens (`run.py`), about ten times the longest
+  valid answer. The ollama arms send `think: false`; an OpenAI-compatible endpoint has
+  no such switch, and where it charges hidden reasoning against the same cap a model
+  can spend all of it before it answers. What comes back is an empty reply, which on a
+  question with no answer would score as the honest verdict. The runner keeps the
+  provider's stop reason: a reply the cap ended before it held an assertion is reported
+  as `capped`, in its own column, and is left out of `abstention`. An assertion already
+  on the page still counts, so the cap can neither add nor remove a fabrication. The
+  rows above were recorded before the stop reason was kept, so none of them can be
+  re-labelled.
 - **`llm-rag` is a weak baseline by construction**, and weaker still at long horizon.
   A lexical retriever scores each line against the question, so it can find the two
   lines mentioning the endpoints and has no mechanism whatsoever for finding the N-2
