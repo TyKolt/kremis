@@ -2,6 +2,12 @@
 
 All notable changes to Kremis are documented in this file.
 
+## [0.23.0] - 2026-12-19
+
+### Features
+
+- *(cli)* Run CLI commands while a server holds the database ([`23eab22`](https://github.com/TyKolt/kremis/commit/23eab226ca9e1ef62dd0fc061b8b5a3cc7f43c6a))
+
 ## [0.22.0] - 2026-12-19
 
 ### Features
