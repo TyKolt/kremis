@@ -15,7 +15,8 @@ Starts the Kremis HTTP API server.
 | Option | Short | Description | Default |
 |--------|-------|-------------|---------|
 | `--host <host>` | `-H` | Host address to bind to | `127.0.0.1` |
-| `--port <port>` | `-p` | Port to listen on | `8080` |
+| `--port <port>` | `-p` | Port to listen on. `0` lets the OS pick a free port | `8080` |
+| `--idle-timeout <seconds>` | | Stop after this many seconds without a request | (none — runs until stopped) |
 
 ## Examples
 
@@ -25,7 +26,25 @@ kremis server
 
 # Custom host and port
 kremis server -H 0.0.0.0 -p 3000
+
+# Any free port; stop after 30 minutes without a request
+kremis server -p 0 --idle-timeout 1800
+# Listening on http://127.0.0.1:54321
 ```
+
+## Endpoint file
+
+Once it listens, the server writes the address it is reachable at to a file
+next to the database, `<database>.endpoint`, and removes it on shutdown:
+
+```json
+{"url":"http://127.0.0.1:54321","pid":4242,"version":"x.y.z"}
+```
+
+Local clients read this file to find the server without being told the port.
+The [MCP bridge](/mcp/setup) uses it to share one server per database. A file
+left behind by a crash is harmless: clients check that something answers at
+`url` before using it.
 
 <Warning>
   The server holds an exclusive lock on the redb database. Other CLI commands cannot run while the server is active.

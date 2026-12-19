@@ -42,6 +42,7 @@
 mod api;
 mod cli;
 mod config;
+mod endpoint;
 
 use clap::Parser;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};

@@ -1,0 +1,253 @@
+//! # Server launcher
+//!
+//! With no `KREMIS_URL` configured, the bridge serves a *database* rather than
+//! a URL: it finds the server that owns that database, and starts one if there
+//! is none.
+//!
+//! redb lets a single process open a database, so a server is the only process
+//! that touches the file, and every bridge (one per MCP client) talks to it
+//! over HTTP. `kremis server` publishes the address it listens on in
+//! `<database>.endpoint` (`apps/kremis/src/endpoint.rs`); this module reads
+//! that file. A server started here stops by itself after
+//! [`IDLE_TIMEOUT_SECS`] without requests, and the next tool call starts it
+//! again.
+
+use std::fs::OpenOptions;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// A server started by the bridge stops after this long without a request.
+pub const IDLE_TIMEOUT_SECS: u64 = 1800;
+
+/// How long to wait for a started server to publish a live endpoint.
+const START_TIMEOUT: Duration = Duration::from_secs(15);
+const POLL_INTERVAL: Duration = Duration::from_millis(100);
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Finds, or starts, the server for one database.
+#[derive(Debug, Clone)]
+pub struct Launcher {
+    database: PathBuf,
+    bin: PathBuf,
+}
+
+impl Launcher {
+    /// `database` is the database to serve; `bin` the `kremis` binary used to
+    /// start a server for it.
+    pub fn new(database: PathBuf, bin: PathBuf) -> Self {
+        Self { database, bin }
+    }
+
+    /// The database this launcher serves.
+    pub fn database(&self) -> &Path {
+        &self.database
+    }
+
+    /// Base URL of a live server for the database, starting one if needed.
+    pub async fn ensure(&self, http: &reqwest::Client) -> Result<String, String> {
+        if let Some(url) = self.live_url(http).await {
+            return Ok(url);
+        }
+        self.start()?;
+
+        // Two bridges can get here at once. Both start a server; redb lets
+        // one of them open the database and the other exits, so both bridges
+        // end up waiting for the same endpoint file.
+        let deadline = Instant::now() + START_TIMEOUT;
+        loop {
+            if let Some(url) = self.live_url(http).await {
+                return Ok(url);
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "the Kremis server for {} did not start within {}s; its output is in {}",
+                    self.database.display(),
+                    START_TIMEOUT.as_secs(),
+                    log_path(&self.database).display()
+                ));
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    }
+
+    /// The URL in the endpoint file, if a server answers there.
+    async fn live_url(&self, http: &reqwest::Client) -> Option<String> {
+        let url = read_endpoint_url(&endpoint_path(&self.database))?;
+        let response = http
+            .get(format!("{url}/health"))
+            .timeout(HEALTH_TIMEOUT)
+            .send()
+            .await
+            .ok()?;
+        response.status().is_success().then_some(url)
+    }
+
+    /// Start `kremis server` for the database, detached from this process.
+    fn start(&self) -> Result<(), String> {
+        if let Some(parent) = self.database.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
+        }
+
+        // stdout is the MCP channel: the server must never write to it.
+        let log = log_path(&self.database);
+        let out = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)
+            .map_err(|e| format!("could not open {}: {e}", log.display()))?;
+        let err = out
+            .try_clone()
+            .map_err(|e| format!("could not open {}: {e}", log.display()))?;
+
+        let mut command = Command::new(&self.bin);
+        command
+            .arg("--quiet")
+            .arg("--database")
+            .arg(&self.database)
+            .arg("server")
+            .arg("--port")
+            .arg("0")
+            .arg("--idle-timeout")
+            .arg(IDLE_TIMEOUT_SECS.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(out))
+            .stderr(Stdio::from(err));
+        detach(&mut command);
+
+        let mut child = command.spawn().map_err(|e| {
+            format!(
+                "could not start {}: {e}. Set KREMIS_BIN to the kremis binary, \
+                 or KREMIS_URL to a server you run yourself",
+                self.bin.display()
+            )
+        })?;
+        tracing::info!(
+            pid = child.id(),
+            database = %self.database.display(),
+            "started a Kremis server"
+        );
+
+        // Reap the server when it exits (idle, or after losing the database
+        // to another server) so it does not linger as a zombie while this
+        // bridge runs.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
+}
+
+/// Keep the server out of the MCP client's console and signal group, so it
+/// outlives the bridge that started it and serves the next one.
+#[cfg(windows)]
+fn detach(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+}
+
+#[cfg(unix)]
+fn detach(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
+}
+
+#[cfg(not(any(unix, windows)))]
+fn detach(_command: &mut Command) {}
+
+/// `<database>.endpoint`, the file a running server publishes.
+pub fn endpoint_path(database: &Path) -> PathBuf {
+    with_suffix(database, ".endpoint")
+}
+
+/// `<database>.log`, where a server started by the bridge writes its output.
+pub fn log_path(database: &Path) -> PathBuf {
+    with_suffix(database, ".log")
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut os = path.as_os_str().to_owned();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+/// The `url` field of an endpoint file; `None` if missing or malformed.
+fn read_endpoint_url(path: &Path) -> Option<String> {
+    let data = std::fs::read(path).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&data).ok()?;
+    value.get("url")?.as_str().map(str::to_owned)
+}
+
+/// The database used when none is configured: `.kremis/kremis.db` in the
+/// user's home directory.
+pub fn default_database() -> Option<PathBuf> {
+    let home = if cfg!(windows) {
+        non_empty_var("USERPROFILE").or_else(|| non_empty_var("HOME"))
+    } else {
+        non_empty_var("HOME")
+    }?;
+    Some(PathBuf::from(home).join(".kremis").join("kremis.db"))
+}
+
+fn non_empty_var(name: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(name).filter(|v| !v.is_empty())
+}
+
+/// The `kremis` binary next to this one, as release archives ship them;
+/// otherwise `kremis` from `PATH`.
+pub fn default_bin() -> PathBuf {
+    let name = if cfg!(windows) {
+        "kremis.exe"
+    } else {
+        "kremis"
+    };
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(name)))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidecar_files_sit_next_to_the_database() {
+        let db = Path::new("data/kremis.db");
+        assert_eq!(endpoint_path(db), PathBuf::from("data/kremis.db.endpoint"));
+        assert_eq!(log_path(db), PathBuf::from("data/kremis.db.log"));
+    }
+
+    #[test]
+    fn endpoint_url_is_read_from_the_server_format() {
+        let dir = std::env::temp_dir().join(format!("kremis-mcp-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("kremis.db.endpoint");
+
+        std::fs::write(
+            &path,
+            br#"{"url":"http://127.0.0.1:5555","pid":1,"version":"0.0.0"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_endpoint_url(&path).as_deref(),
+            Some("http://127.0.0.1:5555")
+        );
+
+        std::fs::write(&path, b"{}").unwrap();
+        assert_eq!(read_endpoint_url(&path), None);
+        std::fs::write(&path, b"garbage").unwrap();
+        assert_eq!(read_endpoint_url(&path), None);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(read_endpoint_url(&path), None);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

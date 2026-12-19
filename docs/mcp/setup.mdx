@@ -6,30 +6,84 @@ icon: "gear"
 
 ## Prerequisites
 
-1. A running Kremis HTTP server
-2. The `kremis-mcp` binary (built from `apps/kremis-mcp` or extracted from a release tarball)
+The `kremis-mcp` and `kremis` binaries, side by side: build them from source or
+extract both from a release archive. You do not need to start a server.
 
 ## Build
 
 ```bash
-cargo build -p kremis-mcp --release
+cargo build -p kremis -p kremis-mcp --release
 ```
+
+## How the bridge finds its server
+
+With no `KREMIS_URL`, `kremis-mcp` serves a database instead of a URL:
+
+1. On the first tool call it reads `<database>.endpoint`, the file a running
+   [`kremis server`](/cli/server#endpoint-file) publishes, and uses that server
+   if it answers.
+2. If no server answers, it starts `kremis server` for the database in the
+   background, on a free port, and waits for the endpoint file.
+3. Every bridge on the same database finds the same server. Two MCP clients
+   open at once (for example Claude Code and Cursor) share one server, so they
+   never compete for the redb lock.
+
+A server started this way stops after 30 minutes without a request; the next
+tool call starts it again. Its output goes to `<database>.log`.
+
+Set `KREMIS_URL` to use a server you run yourself instead; the bridge then
+never starts one.
 
 ## Configuration
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `KREMIS_URL` | `http://127.0.0.1:8080` | Kremis server URL |
-| `KREMIS_API_KEY` | (none) | Optional Bearer token |
+| `KREMIS_DATABASE` | `.kremis/kremis.db` in the home directory | Database to serve when `KREMIS_URL` is unset |
+| `KREMIS_BIN` | `kremis` next to `kremis-mcp`, else from `PATH` | Binary used to start the server |
+| `KREMIS_URL` | (none) | URL of a server you run yourself. Disables automatic start |
+| `KREMIS_API_KEY` | (none) | Optional Bearer token, sent to the server and passed to a server the bridge starts |
 | `KREMIS_LOG_FORMAT` | `text` | Log output format: `text` or `json` |
 
 <Note>
-  Prefer `127.0.0.1` over `localhost`. The server binds `127.0.0.1` by default; on Windows `localhost` resolves to `::1` first, and each new connection waits for the IPv6 attempt to fail before falling back.
+  Prefer `127.0.0.1` over `localhost` in `KREMIS_URL`. The server binds `127.0.0.1` by default; on Windows `localhost` resolves to `::1` first, and each new connection waits for the IPv6 attempt to fail before falling back.
 </Note>
 
 ## Claude Desktop
 
 Add to your `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "kremis": {
+      "command": "/path/to/kremis-mcp"
+    }
+  }
+}
+```
+
+## Claude Code
+
+```bash
+claude mcp add kremis -- /path/to/kremis-mcp
+```
+
+Or add to your `.mcp.json` — here with one database per project:
+
+```json
+{
+  "mcpServers": {
+    "kremis": {
+      "command": "/path/to/kremis-mcp",
+      "env": {
+        "KREMIS_DATABASE": "/path/to/project/.kremis/kremis.db"
+      }
+    }
+  }
+}
+```
+
+## Using a server you run yourself
 
 ```json
 {
@@ -45,31 +99,12 @@ Add to your `claude_desktop_config.json`:
 }
 ```
 
-## Claude Code
-
-Add to your `.mcp.json` or project settings:
-
-```json
-{
-  "mcpServers": {
-    "kremis": {
-      "command": "/path/to/kremis-mcp",
-      "env": {
-        "KREMIS_URL": "http://127.0.0.1:8080"
-      }
-    }
-  }
-}
-```
-
 ## Manual Testing
 
 ```bash
-# Start the Kremis server first
-kremis server
-
-# In another terminal, run the MCP server
-KREMIS_URL=http://127.0.0.1:8080 ./target/release/kremis-mcp
+KREMIS_DATABASE=/tmp/test.db ./target/release/kremis-mcp
 ```
 
-The MCP server communicates via stdin/stdout using JSON-RPC. It will wait for MCP protocol messages.
+The MCP server communicates via stdin/stdout using JSON-RPC and waits for MCP
+protocol messages. The `initialize` handshake must come first; the server for
+`/tmp/test.db` starts on the first `tools/call`.

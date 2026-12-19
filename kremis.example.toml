@@ -20,4 +20,6 @@ rate_limit = 100   # req/sec, 0 = disabled  (KREMIS_RATE_LIMIT)
 origins = []       # [] = localhost only; ["*"] = all; ["https://app.example.com"]  (KREMIS_CORS_ORIGINS)
 
 [mcp]
-url = "http://127.0.0.1:8080"   # Kremis server URL for the MCP bridge  (KREMIS_URL)
+# url = "http://127.0.0.1:8080"   # a server you run yourself; unset = the bridge starts one  (KREMIS_URL)
+# database = "~/.kremis/kremis.db" # database the bridge serves when url is unset            (KREMIS_DATABASE)
+# bin = "/path/to/kremis"          # binary the bridge starts                               (KREMIS_BIN)

@@ -1,0 +1,216 @@
+//! End to end: `kremis-mcp` with no `KREMIS_URL` starts the server for its
+//! database on first use, and a second bridge on the same database shares
+//! that server instead of fighting it for the redb lock.
+//!
+//! Runs the real binaries: `kremis-mcp` as Cargo supplies it to this test,
+//! and `kremis` built by the test itself from the same sources.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::time::{Duration, Instant};
+
+const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The `kremis` binary, built from this checkout.
+///
+/// Cargo hands a test only its own package's binaries. Picking up a `kremis`
+/// that happens to sit in the target directory would fail on a clean
+/// checkout, and on a dirty one would test another revision. So the test asks
+/// Cargo to build it (a no-op when it is current) and uses the path Cargo
+/// reports.
+fn kremis_bin() -> PathBuf {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let output = Command::new(env!("CARGO"))
+        .current_dir(&workspace)
+        .args([
+            "build",
+            "--package",
+            "kremis",
+            "--bin",
+            "kremis",
+            "--message-format=json",
+        ])
+        .stderr(Stdio::inherit())
+        .output()
+        .expect("run cargo build");
+    assert!(
+        output.status.success(),
+        "cargo build --package kremis failed"
+    );
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|message| message["reason"] == "compiler-artifact")
+        .filter(|message| message["target"]["kind"] == json!(["bin"]))
+        .find_map(|message| message["executable"].as_str().map(PathBuf::from))
+        .expect("cargo reported no kremis executable")
+}
+
+/// A running `kremis-mcp` and the lines it writes on stdout.
+struct Bridge {
+    child: Child,
+    stdin: ChildStdin,
+    lines: Receiver<String>,
+}
+
+impl Bridge {
+    fn start(database: &Path, kremis: &Path) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_kremis-mcp"))
+            .env_remove("KREMIS_URL")
+            .env_remove("KREMIS_API_KEY")
+            .env("KREMIS_DATABASE", database)
+            .env("KREMIS_BIN", kremis)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn kremis-mcp");
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, lines) = channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut bridge = Self {
+            child,
+            stdin,
+            lines,
+        };
+        bridge.request(
+            0,
+            "initialize",
+            json!({
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "auto-server-test", "version": "1"}
+            }),
+        );
+        bridge.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        bridge
+    }
+
+    fn send(&mut self, message: &Value) {
+        writeln!(self.stdin, "{message}").unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    /// Send a request and wait for the reply with the same id.
+    fn request(&mut self, id: u64, method: &str, params: Value) -> Value {
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let deadline = Instant::now() + REPLY_TIMEOUT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(line) => {
+                    let reply: Value = serde_json::from_str(&line).unwrap();
+                    if reply.get("id") == Some(&json!(id)) {
+                        return reply;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => panic!("no reply to {method} (id {id})"),
+                Err(RecvTimeoutError::Disconnected) => panic!("kremis-mcp exited during {method}"),
+            }
+        }
+    }
+
+    /// Call a tool and return the text of its first content item.
+    fn call_tool(&mut self, id: u64, name: &str, arguments: Value) -> String {
+        let reply = self.request(
+            id,
+            "tools/call",
+            json!({"name": name, "arguments": arguments}),
+        );
+        reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name} failed: {reply}"))
+            .to_string()
+    }
+
+    fn stop(mut self) {
+        drop(self.stdin);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.child.try_wait().unwrap().is_none() {
+            if Instant::now() > deadline {
+                let _ = self.child.kill();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+fn endpoint(database: &Path) -> Value {
+    let mut path = database.as_os_str().to_owned();
+    path.push(".endpoint");
+    serde_json::from_slice(&std::fs::read(PathBuf::from(path)).unwrap()).unwrap()
+}
+
+/// Stop a server the bridge started (it would otherwise idle for 30 min).
+fn kill(pid: u64) {
+    let status = if cfg!(windows) {
+        Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+    } else {
+        Command::new("kill").arg(pid.to_string()).status()
+    };
+    assert!(status.unwrap().success(), "could not stop server {pid}");
+}
+
+#[test]
+fn bridges_start_and_share_one_server_per_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("memory").join("kremis.db");
+    let kremis = kremis_bin();
+
+    // No server exists: the first tool call starts one (and creates the
+    // database directory).
+    let mut first = Bridge::start(&database, &kremis);
+    let text = first.call_tool(
+        1,
+        "kremis_ingest",
+        json!({"entity_id": 1, "attribute": "name", "value": "Alice"}),
+    );
+    assert!(text.starts_with("Ingested successfully"), "{text}");
+    let server = endpoint(&database);
+    let pid = server["pid"].as_u64().unwrap();
+
+    // A second bridge on the same database, while the first is still open,
+    // finds that server instead of starting a competing one.
+    let mut second = Bridge::start(&database, &kremis);
+    let status = second.call_tool(1, "kremis_status", json!({}));
+    assert!(status.contains("Nodes: 1"), "{status}");
+    assert_eq!(endpoint(&database)["pid"].as_u64(), Some(pid));
+
+    first.stop();
+    second.stop();
+
+    // The server outlives the bridges that used it: a new bridge picks the
+    // same server and the same data.
+    let mut third = Bridge::start(&database, &kremis);
+    let status = third.call_tool(1, "kremis_status", json!({}));
+    assert!(status.contains("Nodes: 1"), "{status}");
+    third.stop();
+
+    // If the server dies, the next call starts a new one on the same data.
+    kill(pid);
+    let mut fourth = Bridge::start(&database, &kremis);
+    let status = fourth.call_tool(1, "kremis_status", json!({}));
+    assert!(status.contains("Nodes: 1"), "{status}");
+    let restarted = endpoint(&database)["pid"].as_u64().unwrap();
+    assert_ne!(restarted, pid);
+    fourth.stop();
+
+    kill(restarted);
+}

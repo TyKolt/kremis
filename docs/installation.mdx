@@ -47,4 +47,6 @@ docker run -d -p 8080:8080 -v kremis-data:/data \
 | `KREMIS_CORS_ORIGINS` | Comma-separated allowed origins, or `*` | localhost only |
 | `KREMIS_LOG_FORMAT` | Log output format: `text` or `json` | `text` |
 | `RUST_LOG` | Log level filter (e.g. `kremis=debug`, `info`) | `kremis=info,tower_http=debug` |
-| `KREMIS_URL` | Kremis server URL (used by the MCP bridge) | `http://127.0.0.1:8080` |
+| `KREMIS_URL` | URL of a server you run yourself (used by the MCP bridge) | (none — the bridge starts a server) |
+| `KREMIS_DATABASE` | Database the MCP bridge serves when `KREMIS_URL` is unset | `.kremis/kremis.db` in the home directory |
+| `KREMIS_BIN` | `kremis` binary the MCP bridge starts | `kremis` next to `kremis-mcp`, else from `PATH` |

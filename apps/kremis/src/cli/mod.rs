@@ -70,9 +70,13 @@ pub enum Commands {
         #[arg(short = 'H', long, default_value = "127.0.0.1")]
         host: String,
 
-        /// Port to bind to
+        /// Port to bind to (0 lets the OS pick a free port)
         #[arg(short, long, default_value = "8080")]
         port: u16,
+
+        /// Stop after this many seconds without a request
+        #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..))]
+        idle_timeout: Option<u64>,
     },
 
     /// Show graph status
@@ -174,9 +178,11 @@ pub async fn execute(cli: Cli, config: AppConfig) -> Result<(), KremisError> {
     let json_mode = cli.json_mode;
 
     match cli.command {
-        Some(Commands::Server { host, port }) => {
-            cmd_server(&cli.database, backend, &host, port, config).await
-        }
+        Some(Commands::Server {
+            host,
+            port,
+            idle_timeout,
+        }) => cmd_server(&cli.database, backend, &host, port, idle_timeout, config).await,
         Some(Commands::Status) => cmd_status(&cli.database, backend, json_mode),
         Some(Commands::Stage { detailed }) => {
             cmd_stage(&cli.database, backend, json_mode, detailed)

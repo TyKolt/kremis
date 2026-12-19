@@ -47,28 +47,24 @@ pub struct SecurityConfig {
 }
 
 /// MCP target server configuration.
-#[derive(Debug, Clone, Deserialize)]
+///
+/// Either `url` names a server the user runs, or the bridge finds or starts
+/// the server for `database` itself (see [`crate::launcher`]).
+#[derive(Debug, Clone, Deserialize, Default)]
 pub struct McpConfig {
-    /// URL of the Kremis HTTP server to proxy requests to.
-    #[serde(default = "McpConfig::default_url")]
-    pub url: String,
-}
-
-impl McpConfig {
-    // The server binds 127.0.0.1 by default. `localhost` resolves to ::1
-    // first on Windows, where nothing listens, and every new connection
-    // then waits out the IPv6 attempt before falling back (~360 ms measured).
-    fn default_url() -> String {
-        "http://127.0.0.1:8080".to_string()
-    }
-}
-
-impl Default for McpConfig {
-    fn default() -> Self {
-        Self {
-            url: Self::default_url(),
-        }
-    }
+    /// URL of a Kremis HTTP server to proxy requests to. Prefer `127.0.0.1`
+    /// to `localhost`: on Windows `localhost` resolves to `::1` first, and
+    /// every new connection waits out the IPv6 attempt (~360 ms measured).
+    #[serde(default)]
+    pub url: Option<String>,
+    /// Database served when `url` is unset. Default: `.kremis/kremis.db` in
+    /// the home directory.
+    #[serde(default)]
+    pub database: Option<String>,
+    /// `kremis` binary used to start a server when `url` is unset. Default:
+    /// the one next to `kremis-mcp`, else `kremis` from `PATH`.
+    #[serde(default)]
+    pub bin: Option<String>,
 }
 
 // =============================================================================
@@ -154,8 +150,20 @@ impl McpAppConfig {
         if let Ok(v) = std::env::var("KREMIS_URL")
             && !v.is_empty()
         {
-            config.mcp.url = v;
+            config.mcp.url = Some(v);
             report.env_overrides.push("KREMIS_URL");
+        }
+        if let Ok(v) = std::env::var("KREMIS_DATABASE")
+            && !v.is_empty()
+        {
+            config.mcp.database = Some(v);
+            report.env_overrides.push("KREMIS_DATABASE");
+        }
+        if let Ok(v) = std::env::var("KREMIS_BIN")
+            && !v.is_empty()
+        {
+            config.mcp.bin = Some(v);
+            report.env_overrides.push("KREMIS_BIN");
         }
 
         (config, report)

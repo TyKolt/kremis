@@ -40,12 +40,17 @@ pub use types::{
 
 use axum::{
     Router,
+    extract::{Request, State},
     http::{HeaderValue, Method, header},
-    middleware as axum_middleware,
+    middleware::{self as axum_middleware, Next},
+    response::Response,
     routing::{get, post},
 };
 use kremis_core::{KremisError, Session};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
@@ -249,30 +254,144 @@ pub fn create_router_with_config(state: AppState, config: &AppConfig) -> Router 
 // SERVER STARTUP
 // =============================================================================
 
+/// What [`run_server`] does besides serving.
+#[derive(Debug, Clone, Default)]
+pub struct ServeOptions {
+    /// Publish the address the server listens on in this file once bound,
+    /// and remove it on shutdown (see [`crate::endpoint`]).
+    pub endpoint_file: Option<PathBuf>,
+    /// Shut down after this long without a request. `None` serves until a
+    /// shutdown signal.
+    pub idle_timeout: Option<Duration>,
+}
+
 /// Start the HTTP server using the provided [`AppConfig`].
 pub async fn run_server(
     addr: &str,
     session: Session,
     config: &AppConfig,
+    options: ServeOptions,
 ) -> Result<(), KremisError> {
     let state = AppState::with_api_key(session, config.security.api_key.clone());
-    let router = create_router_with_config(state, config);
+    let activity = Arc::new(Activity::new());
+    let router = create_router_with_config(state, config).layer(
+        axum_middleware::from_fn_with_state(activity.clone(), track_activity),
+    );
 
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .map_err(|e| KremisError::IoError(format!("Bind failed: {}", e)))?;
+    // With port 0 the OS picks the port: report the one actually bound.
+    let local = listener
+        .local_addr()
+        .map_err(|e| KremisError::IoError(format!("Bind failed: {}", e)))?;
+    let url = crate::endpoint::local_url(local);
 
     tracing::info!(
         event = "server_start",
-        addr = addr,
+        addr = %local,
         "Kremis HTTP server listening on {}",
-        addr
+        local
     );
+    println!("Listening on {url}");
 
-    axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown_signal())
+    let pid = std::process::id();
+    if let Some(path) = &options.endpoint_file {
+        let endpoint = crate::endpoint::Endpoint {
+            url,
+            pid,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+        };
+        // Serving does not depend on the file: without it, local clients
+        // only lose the ability to find this server on their own.
+        if let Err(e) = crate::endpoint::write(path, &endpoint) {
+            tracing::warn!(error = %e, path = %path.display(), "could not write endpoint file");
+        }
+    }
+
+    let idle_timeout = options.idle_timeout;
+    let shutdown = async move {
+        tokio::select! {
+            () = shutdown_signal() => {}
+            () = idle_shutdown(activity, idle_timeout) => {}
+        }
+    };
+
+    let served = axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown)
         .await
-        .map_err(|e| KremisError::IoError(format!("Server error: {}", e)))
+        .map_err(|e| KremisError::IoError(format!("Server error: {}", e)));
+
+    if let Some(path) = &options.endpoint_file
+        && let Err(e) = crate::endpoint::remove_if_owned(path, pid)
+    {
+        tracing::warn!(error = %e, path = %path.display(), "could not remove endpoint file");
+    }
+    served
+}
+
+/// Time of the most recent request, for [`ServeOptions::idle_timeout`].
+///
+/// This is wall-clock bookkeeping in the app layer; it never reaches the
+/// core, whose results stay independent of time.
+struct Activity {
+    start: Instant,
+    /// Milliseconds after `start` at which the last request was seen.
+    last_ms: AtomicU64,
+}
+
+impl Activity {
+    fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            last_ms: AtomicU64::new(0),
+        }
+    }
+
+    fn touch(&self) {
+        self.last_ms
+            .store(self.start.elapsed().as_millis() as u64, Ordering::Relaxed);
+    }
+
+    fn idle_for(&self) -> Duration {
+        let last = Duration::from_millis(self.last_ms.load(Ordering::Relaxed));
+        self.start.elapsed().saturating_sub(last)
+    }
+}
+
+/// Record every request, at arrival and at completion, so a long request
+/// does not count as idle time.
+async fn track_activity(
+    State(activity): State<Arc<Activity>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    activity.touch();
+    let response = next.run(request).await;
+    activity.touch();
+    response
+}
+
+/// Resolves once no request has arrived for `timeout`; never, if `None`.
+async fn idle_shutdown(activity: Arc<Activity>, timeout: Option<Duration>) {
+    let Some(timeout) = timeout else {
+        return std::future::pending::<()>().await;
+    };
+    loop {
+        let idle = activity.idle_for();
+        if idle >= timeout {
+            break;
+        }
+        // Sleep exactly until the deadline the last request set; a request
+        // in the meantime moves it, and the loop checks again.
+        tokio::time::sleep(timeout.saturating_sub(idle)).await;
+    }
+    tracing::info!(
+        event = "idle_shutdown",
+        idle_secs = timeout.as_secs(),
+        "No request for {}s, shutting down",
+        timeout.as_secs()
+    );
 }
 
 /// Resolves when the process receives a shutdown signal.

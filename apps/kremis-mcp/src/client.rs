@@ -1,14 +1,26 @@
 //! # Kremis HTTP Client
 //!
 //! Wrapper around the Kremis REST API for use by the MCP server.
+//!
+//! The client either talks to a fixed URL (`KREMIS_URL`), or serves a
+//! database: it asks the [`Launcher`] for the server that owns it, starting
+//! one if needed, and asks again when that server has gone away.
 
+use crate::launcher::Launcher;
+use reqwest::Method;
 use serde_json::Value;
+use std::sync::Arc;
+use tokio::sync::RwLock;
 
 /// Errors from the HTTP client layer.
 #[derive(Debug)]
 pub enum ClientError {
-    /// Cannot reach the Kremis server.
+    /// The server could not be reached: the request was never delivered.
+    Unreachable(String),
+    /// The request failed in transit, after it may have been delivered.
     ConnectionFailed(String),
+    /// No server could be found or started for the database.
+    ServerUnavailable(String),
     /// 401 Unauthorized - invalid or missing API key.
     Unauthorized,
     /// 429 Too Many Requests.
@@ -24,7 +36,9 @@ pub enum ClientError {
 impl std::fmt::Display for ClientError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::ConnectionFailed(url) => write!(f, "Cannot connect to Kremis at {url}"),
+            Self::Unreachable(detail) => write!(f, "Cannot connect to Kremis at {detail}"),
+            Self::ConnectionFailed(detail) => write!(f, "Request to Kremis failed: {detail}"),
+            Self::ServerUnavailable(reason) => write!(f, "Kremis server unavailable: {reason}"),
             Self::Unauthorized => write!(f, "Unauthorized: invalid or missing API key"),
             Self::RateLimited => write!(f, "Rate limited: too many requests"),
             Self::ClientRequestError(status, msg) => {
@@ -38,36 +52,115 @@ impl std::fmt::Display for ClientError {
 
 impl std::error::Error for ClientError {}
 
+/// Where the client sends its requests.
+#[derive(Debug, Clone)]
+pub enum Target {
+    /// A server the user runs, at this base URL.
+    Fixed(String),
+    /// The server for a database, found or started on demand.
+    Auto(Launcher),
+}
+
 /// HTTP client that wraps calls to the Kremis REST API.
 #[derive(Clone)]
 pub struct KremisClient {
     http: reqwest::Client,
-    base_url: String,
+    target: Target,
     api_key: Option<String>,
+    /// In `Auto` mode, the URL of the server last found for the database.
+    current: Arc<RwLock<Option<String>>>,
 }
 
 impl KremisClient {
-    /// Create a new client pointing at the given Kremis server URL.
-    pub fn new(base_url: String, api_key: Option<String>) -> Self {
+    /// Create a client for `target`.
+    pub fn new(target: Target, api_key: Option<String>) -> Self {
         Self {
             http: reqwest::Client::new(),
-            base_url,
+            target,
             api_key,
+            current: Arc::new(RwLock::new(None)),
         }
     }
 
-    /// Build a request with optional Bearer auth.
-    fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
-        let url = format!("{}{}", self.base_url, path);
-        let mut req = self.http.request(method, &url);
-        if let Some(ref key) = self.api_key {
-            req = req.bearer_auth(key);
+    /// Base URL to send the next request to.
+    async fn base_url(&self) -> Result<String, ClientError> {
+        match &self.target {
+            Target::Fixed(url) => Ok(url.clone()),
+            Target::Auto(launcher) => {
+                if let Some(url) = self.current.read().await.clone() {
+                    return Ok(url);
+                }
+                self.locate(launcher).await
+            }
         }
-        req
+    }
+
+    /// Find or start the server for the database and remember its URL.
+    ///
+    /// The write lock makes concurrent tool calls wait for one search instead
+    /// of each starting a server.
+    async fn locate(&self, launcher: &Launcher) -> Result<String, ClientError> {
+        let mut current = self.current.write().await;
+        let url = launcher
+            .ensure(&self.http)
+            .await
+            .map_err(ClientError::ServerUnavailable)?;
+        *current = Some(url.clone());
+        Ok(url)
+    }
+
+    /// Send one request and decode the response.
+    ///
+    /// In `Auto` mode a server that cannot be reached is looked up (and if
+    /// necessary started) again, and the request is sent once more. Only an
+    /// undelivered request is retried: a mutation that may have reached the
+    /// server is never sent twice.
+    async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, ClientError> {
+        let base = self.base_url().await?;
+        match self.send(&base, method.clone(), path, body).await {
+            Err(ClientError::Unreachable(detail)) => match &self.target {
+                Target::Auto(launcher) => {
+                    tracing::info!(%detail, "Kremis server unreachable, looking for it again");
+                    let base = self.locate(launcher).await?;
+                    self.send(&base, method, path, body).await
+                }
+                Target::Fixed(_) => Err(ClientError::Unreachable(detail)),
+            },
+            other => other,
+        }
+    }
+
+    async fn send(
+        &self,
+        base: &str,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, ClientError> {
+        let mut request = self.http.request(method, format!("{base}{path}"));
+        if let Some(key) = &self.api_key {
+            request = request.bearer_auth(key);
+        }
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = request.send().await.map_err(|e| {
+            if e.is_connect() {
+                ClientError::Unreachable(format!("{base}: {e}"))
+            } else {
+                ClientError::ConnectionFailed(format!("{base}: {e}"))
+            }
+        })?;
+        Self::handle_response(response).await
     }
 
     /// Handle HTTP response: check status codes and parse JSON.
-    async fn handle_response(&self, resp: reqwest::Response) -> Result<Value, ClientError> {
+    async fn handle_response(resp: reqwest::Response) -> Result<Value, ClientError> {
         let status = resp.status();
         if status == reqwest::StatusCode::UNAUTHORIZED {
             return Err(ClientError::Unauthorized);
@@ -88,18 +181,9 @@ impl KremisClient {
             .map_err(|e| ClientError::ParseError(e.to_string()))
     }
 
-    /// Send a request and handle connection errors.
-    async fn send(&self, req: reqwest::RequestBuilder) -> Result<reqwest::Response, ClientError> {
-        req.send()
-            .await
-            .map_err(|e| ClientError::ConnectionFailed(format!("{}: {e}", self.base_url)))
-    }
-
     /// GET /status → graph statistics.
     pub async fn status(&self) -> Result<Value, ClientError> {
-        let req = self.request(reqwest::Method::GET, "/status");
-        let resp = self.send(req).await?;
-        self.handle_response(resp).await
+        self.call(Method::GET, "/status", None).await
     }
 
     /// POST /signal → ingest a signal.
@@ -114,16 +198,12 @@ impl KremisClient {
             "attribute": attribute,
             "value": value,
         });
-        let req = self.request(reqwest::Method::POST, "/signal").json(&body);
-        let resp = self.send(req).await?;
-        self.handle_response(resp).await
+        self.call(Method::POST, "/signal", Some(&body)).await
     }
 
     /// POST /query → execute a graph query (generic JSON body).
     pub async fn query(&self, request: Value) -> Result<Value, ClientError> {
-        let req = self.request(reqwest::Method::POST, "/query").json(&request);
-        let resp = self.send(req).await?;
-        self.handle_response(resp).await
+        self.call(Method::POST, "/query", Some(&request)).await
     }
 
     /// POST /signal/retract → decrement edge weight between two entities.
@@ -132,26 +212,17 @@ impl KremisClient {
             "from_entity": from_entity,
             "to_entity": to_entity,
         });
-        let req = self
-            .request(reqwest::Method::POST, "/signal/retract")
-            .json(&body);
-        let resp = self.send(req).await?;
-        self.handle_response(resp).await
+        self.call(Method::POST, "/signal/retract", Some(&body))
+            .await
     }
 
     /// GET /hash → canonical BLAKE3 hash of the graph.
     pub async fn hash(&self) -> Result<Value, ClientError> {
-        let req = self.request(reqwest::Method::GET, "/hash");
-        let resp = self.send(req).await?;
-        self.handle_response(resp).await
+        self.call(Method::GET, "/hash", None).await
     }
 
     /// POST /certify → execute a query and return a Verifiable Query Certificate.
     pub async fn certify(&self, request: Value) -> Result<Value, ClientError> {
-        let req = self
-            .request(reqwest::Method::POST, "/certify")
-            .json(&request);
-        let resp = self.send(req).await?;
-        self.handle_response(resp).await
+        self.call(Method::POST, "/certify", Some(&request)).await
     }
 }

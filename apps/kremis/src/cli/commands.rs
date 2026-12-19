@@ -121,9 +121,11 @@ pub async fn cmd_server(
     backend: &str,
     host: &str,
     port: u16,
+    idle_timeout: Option<u64>,
     config: AppConfig,
 ) -> Result<(), KremisError> {
     let (session, _) = load_or_create_session(db_path, backend)?;
+    let endpoint_file = crate::endpoint::endpoint_path(db_path);
 
     println!("Kremis Honest AGI Server Starting...");
     println!();
@@ -132,6 +134,10 @@ pub async fn cmd_server(
     println!("  Port:     {}", port);
     println!("  Backend:  {}", backend);
     println!("  Database: {:?}", db_path);
+    println!("  Endpoint: {:?}", endpoint_file);
+    if let Some(secs) = idle_timeout {
+        println!("  Idle:     stops after {}s without a request", secs);
+    }
     println!();
     println!("Endpoints:");
     println!("  POST /signal         - Ingest a signal");
@@ -149,7 +155,11 @@ pub async fn cmd_server(
     println!();
 
     let addr = format!("{}:{}", host, port);
-    api::run_server(&addr, session, &config).await
+    let options = api::ServeOptions {
+        endpoint_file: Some(endpoint_file),
+        idle_timeout: idle_timeout.map(std::time::Duration::from_secs),
+    };
+    api::run_server(&addr, session, &config, options).await
 }
 
 // =============================================================================
