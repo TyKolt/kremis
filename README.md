@@ -198,7 +198,7 @@ curl -X POST http://localhost:8080/query \
   -d '{"type":"lookup","entity_id":1}'
 ```
 
-> **Note:** CLI commands and the HTTP server cannot run simultaneously (`redb` holds an exclusive lock). Stop the server before using CLI commands.
+> **Note:** While the server runs it holds the `redb` database. `status`, `stage`, `query`, `export`, `hash` and `ingest` go through it; `init` and `import` need it stopped. See [commands while the server runs](https://kremis.mintlify.app/cli/server#commands-while-the-server-runs).
 
 ### Docker
 

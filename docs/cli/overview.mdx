@@ -37,6 +37,6 @@ The Kremis CLI provides direct access to the graph engine for initialization, in
 | `KREMIS_RATE_LIMIT` | Requests per second rate limit | `100` |
 | `KREMIS_CORS_ORIGINS` | Comma-separated allowed origins, or `*` | localhost only |
 
-<Warning>
-  CLI commands and the HTTP server cannot run simultaneously — redb holds an exclusive lock. Stop the server before using CLI commands like `ingest`, `status`, or `export`.
-</Warning>
+<Note>
+  While the server runs it holds the redb database. `status`, `stage`, `query`, `export`, `hash` and `ingest` go through it; `init` and `import` need it stopped. See [commands while the server runs](/cli/server#commands-while-the-server-runs).
+</Note>

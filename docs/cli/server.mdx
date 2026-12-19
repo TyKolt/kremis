@@ -42,10 +42,30 @@ next to the database, `<database>.endpoint`, and removes it on shutdown:
 ```
 
 Local clients read this file to find the server without being told the port.
-The [MCP bridge](/mcp/setup) uses it to share one server per database. A file
+The [MCP bridge](/mcp/setup) uses it to share one server per database, and the
+CLI uses it to reach the server that holds the database (see below). A file
 left behind by a crash is harmless: clients check that something answers at
 `url` before using it.
 
-<Warning>
-  The server holds an exclusive lock on the redb database. Other CLI commands cannot run while the server is active.
-</Warning>
+## Commands while the server runs
+
+redb lets one process open a database, and the server holds it while it runs.
+The other commands find the server through the endpoint file and go through it:
+
+| Command | While the server runs |
+|---------|----------------------|
+| `status`, `stage`, `query`, `export`, `hash` | Read a snapshot of the graph through `POST /export`. `status` reports the backend as `server`. |
+| `ingest` | Sends the signals to `POST /signals` in one request. A batch over the server's [request body limit](/api/signal-batch#limits) is refused before anything is sent: split the file, or stop the server. |
+| `init`, `import` | Open the database themselves: stop the server first. |
+
+A command that goes through the server prints a note on stderr:
+
+```bash
+kremis ingest -f signals.json
+# note: kremis.db is held by the server at http://127.0.0.1:54321; sending the signals to it
+# Ingested 3 signals
+# Graph now has 3 nodes, 2 edges
+```
+
+If the server requires an API key, the CLI sends the one set in
+`KREMIS_API_KEY` or `kremis.toml`.

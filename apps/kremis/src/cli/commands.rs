@@ -168,7 +168,7 @@ pub async fn cmd_server(
 
 /// Show graph status.
 pub fn cmd_status(db_path: &PathBuf, backend: &str, json_mode: bool) -> Result<(), KremisError> {
-    let (session, detected_backend) = load_or_create_session(db_path, backend)?;
+    let (session, detected_backend) = open_for_read(db_path, backend)?;
     let metrics = GraphMetrics::from_session(&session);
 
     if json_mode {
@@ -213,7 +213,7 @@ pub fn cmd_stage(
     json_mode: bool,
     detailed: bool,
 ) -> Result<(), KremisError> {
-    let (session, _) = load_or_create_session(db_path, backend)?;
+    let (session, _) = open_for_read(db_path, backend)?;
 
     let assessor = StageAssessor::new();
     let progress = assessor.progress_to_next_session(&session);
@@ -284,8 +284,6 @@ pub fn cmd_ingest(
     strict: bool,
 ) -> Result<(), KremisError> {
     use kremis_core::{Attribute, EntityId, Signal, Value};
-
-    let (mut session, _) = load_or_create_session(db_path, backend)?;
 
     let signals = if from_stdin {
         if file.is_some() {
@@ -485,27 +483,36 @@ pub fn cmd_ingest(
         )));
     }
 
-    // Ingest signals
+    // Ingest signals. The database is opened only now, after parsing, so a
+    // server holding it can take the signals instead (see `remote`).
     let count = signals.len();
-    session.ingest_sequence(&signals)?;
-
-    // Save graph
-    save_session(&session, db_path)?;
+    let (nodes, edges) = match load_or_create_session(db_path, backend) {
+        Ok((mut session, _)) => {
+            session.ingest_sequence(&signals)?;
+            save_session(&session, db_path)?;
+            (session.node_count()?, session.edge_count()?)
+        }
+        Err(e) => {
+            let remote = super::remote::Remote::find(db_path).ok_or(e)?;
+            eprintln!(
+                "note: {} is held by the server at {}; sending the signals to it",
+                db_path.display(),
+                remote.url()
+            );
+            remote.ingest(&signals)?
+        }
+    };
 
     if json_mode {
         let output = serde_json::json!({
             "ingested": count,
-            "nodes": session.node_count()?,
-            "edges": session.edge_count()?
+            "nodes": nodes,
+            "edges": edges
         });
         println!("{}", json_pretty(&output)?);
     } else {
         println!("Ingested {} signals", count);
-        println!(
-            "Graph now has {} nodes, {} edges",
-            session.node_count()?,
-            session.edge_count()?
-        );
+        println!("Graph now has {} nodes, {} edges", nodes, edges);
     }
 
     Ok(())
@@ -534,7 +541,7 @@ pub fn cmd_query(
     if depth > kremis_core::primitives::MAX_TRAVERSAL_DEPTH {
         return Err(KremisError::InvalidSignal);
     }
-    let (session, _) = load_or_create_session(db_path, backend)?;
+    let (session, _) = open_for_read(db_path, backend)?;
 
     match query_type {
         "lookup" => {
@@ -824,7 +831,7 @@ pub fn cmd_export(
     // L1 FIX: Validate output path for security (prevents path traversal)
     let validated_output = validate_output_path(output)?;
 
-    let (session, _) = load_or_create_session(db_path, backend)?;
+    let (session, _) = open_for_read(db_path, backend)?;
 
     // M3 FIX: Use export_graph_snapshot() which works with both backends
     let graph = session.export_graph_snapshot()?;
@@ -941,7 +948,7 @@ pub fn cmd_init(db_path: &PathBuf, backend: &str, force: bool) -> Result<(), Kre
 /// Compute BLAKE3 cryptographic hash of the graph.
 pub fn cmd_hash(db_path: &PathBuf, backend: &str, json_mode: bool) -> Result<(), KremisError> {
     use kremis_core::export::canonical_crypto_hash;
-    let (session, _) = load_or_create_session(db_path, backend)?;
+    let (session, _) = open_for_read(db_path, backend)?;
     let graph = session.export_graph_snapshot()?;
     let hash = canonical_crypto_hash(&graph)?;
     let checksum = canonical_checksum(&graph);
@@ -1002,6 +1009,28 @@ pub fn load_or_create_session(
                 Ok((Session::new(), "file"))
             }
         }
+    }
+}
+
+/// Open the database for a read-only command.
+///
+/// While a `kremis server` holds the database, the command reads a snapshot
+/// through that server instead of failing on the lock (see `remote`). The
+/// backend is then reported as `"server"`.
+fn open_for_read(db_path: &PathBuf, backend: &str) -> Result<(Session, &'static str), KremisError> {
+    match load_or_create_session(db_path, backend) {
+        Ok(opened) => Ok(opened),
+        Err(e) => match super::remote::Remote::find(db_path) {
+            Some(remote) => {
+                eprintln!(
+                    "note: {} is held by the server at {}; reading through it",
+                    db_path.display(),
+                    remote.url()
+                );
+                Ok((remote.snapshot()?, "server"))
+            }
+            None => Err(e),
+        },
     }
 }
 

@@ -62,9 +62,9 @@ cargo test --workspace
   </Step>
 </Steps>
 
-<Warning>
-  CLI commands and the HTTP server cannot run simultaneously — redb holds an exclusive lock. Stop the server before using CLI commands like `ingest`, `status`, or `export`.
-</Warning>
+<Note>
+  While the server runs it holds the redb database. `status`, `stage`, `query`, `export`, `hash` and `ingest` go through it; `init` and `import` need it stopped. See [commands while the server runs](/cli/server#commands-while-the-server-runs).
+</Note>
 
 <Note>
   By default, API key authentication is disabled. The server logs a warning on startup. This is expected for local development. To enable authentication, set the `KREMIS_API_KEY` environment variable or add `api_key` under `[security]` in `kremis.toml` before exposing the server on a network.

@@ -1,7 +1,8 @@
-//! Process-level tests for `kremis server`: the endpoint file it publishes
-//! and the idle shutdown. They run the real binary, because both behaviours
-//! live at the process boundary (a port chosen by the OS, a file other
-//! processes read, a process that exits on its own).
+//! Process-level tests for `kremis server`: the endpoint file it publishes,
+//! the idle shutdown, and the CLI commands that go through a running server.
+//! They run the real binary, because these behaviours live at the process
+//! boundary (a port chosen by the OS, a file other processes read, a process
+//! that exits on its own, a database another process holds).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -9,7 +10,7 @@ use kremis::endpoint::{endpoint_path, read};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 fn start_server(database: &Path, idle_timeout_secs: u64) -> Child {
@@ -114,4 +115,85 @@ fn a_second_server_on_the_same_database_fails_and_leaves_the_first_alone() {
 
     first.kill().unwrap();
     first.wait().unwrap();
+}
+
+/// Run a CLI command against `database` with `--json-mode`.
+fn kremis_json(database: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_kremis"))
+        .arg("--quiet")
+        .arg("--json-mode")
+        .arg("--database")
+        .arg(database)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run kremis")
+}
+
+/// The JSON a successful command printed on stdout.
+fn stdout_json(output: &Output) -> serde_json::Value {
+    assert!(
+        output.status.success(),
+        "command failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("stdout is JSON")
+}
+
+#[test]
+fn cli_commands_go_through_the_server_that_holds_the_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("kremis.db");
+    let signals = dir.path().join("signals.json");
+    std::fs::write(
+        &signals,
+        r#"[
+            {"entity_id": 1, "attribute": "name", "value": "Alice"},
+            {"entity_id": 2, "attribute": "name", "value": "Bob"},
+            {"entity_id": 3, "attribute": "name", "value": "Carol"}
+        ]"#,
+    )
+    .unwrap();
+
+    let mut server = start_server(&database, 10);
+    wait_for(Duration::from_secs(30), "the endpoint file", || {
+        read(&endpoint_path(&database))
+    });
+
+    // redb is held by the server: ingest sends the signals to it.
+    let ingest = kremis_json(&database, &["ingest", "--file", signals.to_str().unwrap()]);
+    let ingested = stdout_json(&ingest);
+    assert!(String::from_utf8_lossy(&ingest.stderr).contains("held by the server"));
+    assert_eq!(ingested["ingested"], 3);
+    assert_eq!(ingested["nodes"], 3);
+
+    // A batch the CLI accepts but larger than one server request is refused
+    // whole, before anything is sent.
+    let large = dir.path().join("large.json");
+    let filler = "x".repeat(300);
+    let batch: Vec<serde_json::Value> = (0..9_000)
+        .map(|i| serde_json::json!({"entity_id": 100 + i, "attribute": "note", "value": filler}))
+        .collect();
+    std::fs::write(&large, serde_json::to_vec(&batch).unwrap()).unwrap();
+    let refused = kremis_json(&database, &["ingest", "--file", large.to_str().unwrap()]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("split the file"));
+
+    // Read-only commands read a snapshot through it, and see the first
+    // ingest only.
+    let status = stdout_json(&kremis_json(&database, &["status"]));
+    assert_eq!(status["backend"], "server");
+    assert_eq!(status["node_count"], ingested["nodes"]);
+    assert_eq!(status["edge_count"], ingested["edges"]);
+    let through_server = stdout_json(&kremis_json(&database, &["hash"]));
+
+    // Once the server stops on its own, the database opens directly and
+    // hashes to the same value: the snapshot is the graph.
+    let exit = wait_for(Duration::from_secs(30), "the idle shutdown", || {
+        server.try_wait().unwrap()
+    });
+    assert!(exit.success());
+    let direct = stdout_json(&kremis_json(&database, &["hash"]));
+    assert_eq!(through_server["hash"], direct["hash"]);
+    assert_eq!(through_server["checksum"], direct["checksum"]);
 }

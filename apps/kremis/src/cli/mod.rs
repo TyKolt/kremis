@@ -15,6 +15,7 @@
 //! - `hash` - Compute BLAKE3 cryptographic hash of graph
 
 mod commands;
+mod remote;
 
 use clap::{Parser, Subcommand};
 use kremis_core::KremisError;

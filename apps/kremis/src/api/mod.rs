@@ -244,11 +244,16 @@ pub fn create_router_with_config(state: AppState, config: &AppConfig) -> Router 
 
     health_router
         .merge(api_router)
-        .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024))
+        .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
+
+/// Largest request body the server accepts, in bytes. Requests come from
+/// the network, so this bounds what one request can make the server parse;
+/// the CLI checks a batch against it before sending one (`cli::remote`).
+pub const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 
 // =============================================================================
 // SERVER STARTUP

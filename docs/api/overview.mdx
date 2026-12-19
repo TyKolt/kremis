@@ -5,7 +5,7 @@ icon: "code"
 ---
 
 **Base URL:** `http://localhost:8080`
-**Version:** 0.22.0
+**Version:** 0.23.0
 **License:** Apache 2.0
 
 ## Endpoints
@@ -24,9 +24,9 @@ icon: "code"
 | `/hash` | GET | BLAKE3 cryptographic hash of graph |
 | `/metrics` | GET | Prometheus-compatible metrics |
 
-<Warning>
-  The HTTP server holds an exclusive lock on the redb database. CLI commands (`ingest`, `status`, `export`) cannot run while the server is active.
-</Warning>
+<Note>
+  While the server runs it holds the redb database. `status`, `stage`, `query`, `export`, `hash` and `ingest` go through it; `init` and `import` need it stopped. See [commands while the server runs](/cli/server#commands-while-the-server-runs).
+</Note>
 
 ## Authentication
 
