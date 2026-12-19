@@ -2,6 +2,16 @@
 
 All notable changes to Kremis are documented in this file.
 
+## [0.22.0] - 2026-12-19
+
+### Features
+
+- *(mcp)* Kremis-mcp starts and shares the server for its database ([`af354e1`](https://github.com/TyKolt/kremis/commit/af354e168332e964f29352c6ef402f69f3c16e4c))
+
+### Dependencies
+
+- *(deps)* Bump the rust-all-updates group with 2 updates ([#133](https://github.com/TyKolt/kremis/issues/133)) ([`c7a01cc`](https://github.com/TyKolt/kremis/commit/c7a01cc38a98472179d91bf4686f056f7874af58))
+
 ## [0.21.8] - 2026-12-09
 
 ### Bug Fixes
