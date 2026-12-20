@@ -9,6 +9,7 @@
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
@@ -171,6 +172,10 @@ fn endpoint(database: &Path) -> Value {
 
 /// Stop a server the bridge started (it would otherwise idle for 30 min).
 fn kill(pid: u64) {
+    assert!(stop(pid), "could not stop server {pid}");
+}
+
+fn stop(pid: u64) -> bool {
     let status = if cfg!(windows) {
         Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/F"])
@@ -178,15 +183,51 @@ fn kill(pid: u64) {
             .stderr(Stdio::null())
             .status()
     } else {
-        Command::new("kill").arg(pid.to_string()).status()
+        Command::new("kill")
+            .arg(pid.to_string())
+            .stderr(Stdio::null())
+            .status()
     };
-    assert!(status.unwrap().success(), "could not stop server {pid}");
+    status.is_ok_and(|status| status.success())
+}
+
+/// Stops the server a bridge started for `database` when the test ends,
+/// however it ends. A test that failed before its own `kill` left the server
+/// idling for 30 minutes, and on Windows holding the output pipe the test
+/// process inherited from cargo: `cargo test | ...` hung instead of failing.
+///
+/// Declare it after the temporary directory, so it runs while the endpoint
+/// file still exists. It stops only a server that still answers on its port:
+/// the PID of one that exited may belong to another process by now.
+struct StopServerOnDrop(PathBuf);
+
+impl Drop for StopServerOnDrop {
+    fn drop(&mut self) {
+        let mut path = self.0.as_os_str().to_owned();
+        path.push(".endpoint");
+        let Some(endpoint) = std::fs::read(PathBuf::from(path))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        else {
+            return;
+        };
+        let address = endpoint["url"]
+            .as_str()
+            .and_then(|url| url.strip_prefix("http://"))
+            .and_then(|address| address.parse::<SocketAddr>().ok());
+        if let (Some(address), Some(pid)) = (address, endpoint["pid"].as_u64())
+            && TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_ok()
+        {
+            stop(pid);
+        }
+    }
 }
 
 #[test]
 fn bridges_start_and_share_one_server_per_database() {
     let dir = tempfile::tempdir().unwrap();
     let database = dir.path().join("memory").join("kremis.db");
+    let _server = StopServerOnDrop(database.clone());
     let kremis = kremis_bin();
 
     // No server exists: the first tool call starts one (and creates the
@@ -239,6 +280,7 @@ fn bridges_start_and_share_one_server_per_database() {
 fn a_bridge_starts_again_when_its_server_could_not_open_the_database() {
     let dir = tempfile::tempdir().unwrap();
     let database = dir.path().join("kremis.db");
+    let _server = StopServerOnDrop(database.clone());
     let kremis = kremis_bin();
 
     // A server holds the database, and its endpoint file is gone: to the
@@ -295,6 +337,7 @@ fn a_bridge_starts_again_when_its_server_could_not_open_the_database() {
 fn a_bridge_that_exits_closes_its_stdout_while_its_server_runs() {
     let dir = tempfile::tempdir().unwrap();
     let database = dir.path().join("kremis.db");
+    let _server = StopServerOnDrop(database.clone());
     let kremis = kremis_bin();
 
     let mut bridge = Bridge::start(&database, &kremis);
@@ -322,6 +365,7 @@ fn a_bridge_that_exits_closes_its_stdout_while_its_server_runs() {
 fn a_sequence_through_the_bridge_creates_the_edge_traverse_follows() {
     let dir = tempfile::tempdir().unwrap();
     let database = dir.path().join("kremis.db");
+    let _server = StopServerOnDrop(database.clone());
     let kremis = kremis_bin();
     let mut bridge = Bridge::start(&database, &kremis);
 
@@ -384,6 +428,7 @@ fn a_sequence_through_the_bridge_creates_the_edge_traverse_follows() {
 fn a_path_certificate_through_the_bridge_is_the_one_the_server_issues() {
     let dir = tempfile::tempdir().unwrap();
     let database = dir.path().join("kremis.db");
+    let _server = StopServerOnDrop(database.clone());
     let kremis = kremis_bin();
     let mut bridge = Bridge::start(&database, &kremis);
 
