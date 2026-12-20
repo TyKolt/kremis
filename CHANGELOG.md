@@ -2,6 +2,12 @@
 
 All notable changes to Kremis are documented in this file.
 
+## [0.23.1] - 2026-12-20
+
+### Bug Fixes
+
+- *(mcp)* On Windows the server a bridge started held the MCP client's pipes ([`7336efb`](https://github.com/TyKolt/kremis/commit/7336efbddb6b7d23b41411516bdc64fa43edd6b1))
+
 ## [0.23.0] - 2026-12-19
 
 ### Features
