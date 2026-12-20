@@ -20,7 +20,7 @@ Every tool takes and reports entity IDs: the IDs you ingest under are the IDs yo
 | `kremis_properties` | `POST /query` (properties) | Get properties of an entity |
 | `kremis_retract` | `POST /signal/retract` | Decrement edge weight between two entities |
 | `kremis_hash` | `GET /hash` | Get the canonical BLAKE3 hash of the graph |
-| `kremis_certify` | `POST /certify` (lookup) | Verifiable Query Certificate: reproducible proof of a fact, or proof of absence |
+| `kremis_certify` | `POST /certify` (lookup, traverse_filtered, strongest_path, intersect) | Verifiable Query Certificate for a lookup, traverse, path or intersect: the certificate itself, a proof of the answer or of its absence |
 
 ## Tool Details
 
@@ -133,13 +133,30 @@ Use to verify graph integrity or detect state changes between sessions.
 
 ### kremis_certify
 
-Produce a Verifiable Query Certificate for an entity lookup. Returns the
-grounding verdict, the canonical state hash, and a base64 certificate a third
-party re-derives offline. When the entity is absent, the result is a proof of
-absence. See [Proof-Carrying Knowledge](/concepts/proof-carrying-knowledge).
+Produce a Verifiable Query Certificate for a query, run exactly as its tool runs
+it. `query` names the query; the other fields are that tool's parameters:
+
+| `query` | Fields | Same query as |
+|---------|--------|---------------|
+| `lookup` | `entity_id` | `kremis_lookup` |
+| `traverse` | `entity_id`, optional `depth` and `top_k` | `kremis_traverse` |
+| `path` | `start_entity`, `end_entity` | `kremis_path` |
+| `intersect` | `entities` | `kremis_intersect` |
 
 ```json
 {
-  "entity_id": 1
+  "query": "path",
+  "start_entity": 1,
+  "end_entity": 5
 }
 ```
+
+Returns the grounding verdict, the canonical state hash, and the base64
+certificate itself: anyone holding the graph state with that hash recomputes
+the same bytes. When the query finds nothing, the result is a proof of absence:
+of an entity for `lookup`, of any path between the two entities for `path`.
+
+A query that names an entity the graph does not contain gets no certificate:
+certify a `lookup` of that entity to prove it is absent. `kremis_properties`
+has no certificate, because the format carries no property evidence. See
+[Proof-Carrying Knowledge](/concepts/proof-carrying-knowledge).

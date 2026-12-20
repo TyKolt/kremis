@@ -94,11 +94,124 @@ pub struct PropertiesParams {
     pub entity_id: u64,
 }
 
+/// The queries `kremis_certify` certifies: those the query tools run.
+#[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CertifiedQuery {
+    /// The query `kremis_lookup` runs.
+    Lookup,
+    /// The query `kremis_traverse` runs.
+    Traverse,
+    /// The query `kremis_path` runs.
+    Path,
+    /// The query `kremis_intersect` runs.
+    Intersect,
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct CertifyParams {
-    /// The entity ID to certify (proves a fact, or proves absence).
-    #[schemars(description = "The entity ID to certify (proves a fact, or proves absence)")]
-    pub entity_id: u64,
+    /// The query to certify.
+    #[schemars(
+        description = "The query to certify, run exactly as the tool of the same name runs it: lookup (entity_id), traverse (entity_id, optional depth and top_k), path (start_entity, end_entity), intersect (entities)"
+    )]
+    pub query: CertifiedQuery,
+    /// lookup, traverse: the entity ID.
+    #[schemars(description = "lookup, traverse: the entity ID")]
+    pub entity_id: Option<u64>,
+    /// traverse: depth (default: 2, max: 100).
+    #[schemars(description = "traverse: traversal depth (default: 2, max: 100)")]
+    pub depth: Option<u64>,
+    /// traverse: return only the K highest-weight edges.
+    #[schemars(description = "traverse: return only the K highest-weight edges (optional)")]
+    pub top_k: Option<u64>,
+    /// path: the entity ID the path starts from.
+    #[schemars(description = "path: the entity ID the path starts from")]
+    pub start_entity: Option<u64>,
+    /// path: the entity ID the path ends at.
+    #[schemars(description = "path: the entity ID the path ends at")]
+    pub end_entity: Option<u64>,
+    /// intersect: the entity IDs.
+    #[schemars(description = "intersect: the entity IDs to find common connections between")]
+    pub entities: Option<Vec<u64>>,
+}
+
+impl CertifyParams {
+    /// The HTTP query to certify, built as its query tool builds it, and what
+    /// a proof of absence of its answer states.
+    fn request(&self) -> Result<(serde_json::Value, String), String> {
+        match self.query {
+            CertifiedQuery::Lookup => {
+                let entity = self.entity_id.ok_or("query lookup needs entity_id")?;
+                Ok((
+                    lookup_query(entity),
+                    format!("entity {entity} is not in the graph"),
+                ))
+            }
+            CertifiedQuery::Traverse => {
+                let entity = self.entity_id.ok_or("query traverse needs entity_id")?;
+                Ok((
+                    traverse_query(entity, self.depth, self.top_k),
+                    format!("the traversal from entity {entity} found nothing"),
+                ))
+            }
+            CertifiedQuery::Path => match (self.start_entity, self.end_entity) {
+                (Some(start), Some(end)) => Ok((
+                    path_query(start, end),
+                    format!("no path from entity {start} to entity {end}"),
+                )),
+                _ => Err("query path needs start_entity and end_entity".into()),
+            },
+            CertifiedQuery::Intersect => {
+                let entities = self
+                    .entities
+                    .as_deref()
+                    .ok_or("query intersect needs entities")?;
+                Ok((
+                    intersect_query(entities),
+                    format!("no common connection of entities {entities:?}"),
+                ))
+            }
+        }
+    }
+}
+
+// =============================================================================
+// QUERIES
+// =============================================================================
+//
+// One builder per query, shared by the query tool and by `kremis_certify`:
+// a certificate is for the very query the tool ran.
+
+fn lookup_query(entity_id: u64) -> serde_json::Value {
+    serde_json::json!({
+        "type": "lookup",
+        "entity_id": entity_id,
+    })
+}
+
+fn traverse_query(entity_id: u64, depth: Option<u64>, top_k: Option<u64>) -> serde_json::Value {
+    serde_json::json!({
+        "type": "traverse_filtered",
+        "entity_id": entity_id,
+        "depth": depth.unwrap_or(2),
+        "min_weight": 0,
+        "top_k": top_k,
+    })
+}
+
+fn path_query(start_entity: u64, end_entity: u64) -> serde_json::Value {
+    serde_json::json!({
+        "type": "strongest_path",
+        "start_entity": start_entity,
+        "end_entity": end_entity,
+    })
+}
+
+fn intersect_query(entities: &[u64]) -> serde_json::Value {
+    serde_json::json!({
+        "type": "intersect",
+        "entities": entities,
+    })
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -179,10 +292,7 @@ impl KremisMcp {
         &self,
         params: Parameters<LookupParams>,
     ) -> Result<CallToolResult, McpError> {
-        let query = serde_json::json!({
-            "type": "lookup",
-            "entity_id": params.0.entity_id,
-        });
+        let query = lookup_query(params.0.entity_id);
         match self.client.query(query).await {
             Ok(resp) => Ok(CallToolResult::success(vec![Content::text(
                 format_query_response(&resp),
@@ -196,14 +306,12 @@ impl KremisMcp {
         &self,
         params: Parameters<TraverseParams>,
     ) -> Result<CallToolResult, McpError> {
-        let depth = params.0.depth.unwrap_or(2);
-        let query = serde_json::json!({
-            "type": "traverse_filtered",
-            "entity_id": params.0.entity_id,
-            "depth": depth,
-            "min_weight": 0,
-            "top_k": params.0.top_k,
-        });
+        let TraverseParams {
+            entity_id,
+            depth,
+            top_k,
+        } = params.0;
+        let query = traverse_query(entity_id, depth, top_k);
         match self.client.query(query).await {
             Ok(resp) => Ok(CallToolResult::success(vec![Content::text(
                 format_query_response(&resp),
@@ -217,11 +325,7 @@ impl KremisMcp {
         &self,
         params: Parameters<PathParams>,
     ) -> Result<CallToolResult, McpError> {
-        let query = serde_json::json!({
-            "type": "strongest_path",
-            "start_entity": params.0.start_entity,
-            "end_entity": params.0.end_entity,
-        });
+        let query = path_query(params.0.start_entity, params.0.end_entity);
         match self.client.query(query).await {
             Ok(resp) => Ok(CallToolResult::success(vec![Content::text(
                 format_query_response(&resp),
@@ -235,10 +339,7 @@ impl KremisMcp {
         &self,
         params: Parameters<IntersectParams>,
     ) -> Result<CallToolResult, McpError> {
-        let query = serde_json::json!({
-            "type": "intersect",
-            "entities": params.0.entities,
-        });
+        let query = intersect_query(&params.0.entities);
         match self.client.query(query).await {
             Ok(resp) => Ok(CallToolResult::success(vec![Content::text(
                 format_query_response(&resp),
@@ -322,19 +423,19 @@ impl KremisMcp {
     }
 
     #[tool(
-        description = "Produce a Verifiable Query Certificate for an entity lookup: a reproducible proof of a fact, or a proof of absence when the entity is not in the graph"
+        description = "Produce a Verifiable Query Certificate for a lookup, traverse, path or intersect query, run exactly as the tool of the same name runs it. Returns the certificate itself (base64): anyone holding the graph state with the reported hash recomputes the same bytes. A query that finds nothing yields a proof of absence, such as no path between two entities"
     )]
     async fn kremis_certify(
         &self,
         params: Parameters<CertifyParams>,
     ) -> Result<CallToolResult, McpError> {
-        let query = serde_json::json!({
-            "type": "lookup",
-            "entity_id": params.0.entity_id,
-        });
+        let (query, absence) = params
+            .0
+            .request()
+            .map_err(|e| McpError::invalid_params(e, None))?;
         match self.client.certify(query).await {
             Ok(resp) => Ok(CallToolResult::success(vec![Content::text(
-                format_certify_response(&resp),
+                format_certify_response(&resp, &absence),
             )])),
             Err(e) => Err(mcp_err(e)),
         }
@@ -537,7 +638,8 @@ fn format_query_response(resp: &serde_json::Value) -> String {
 ///
 /// The HTTP `POST /certify` endpoint returns
 /// `{ success, found, grounding, proof_of_absence, state_hash, certificate, error }`.
-fn format_certify_response(resp: &serde_json::Value) -> String {
+/// `absence` states what a proof of absence proves for the query certified.
+fn format_certify_response(resp: &serde_json::Value, absence: &str) -> String {
     let success = resp
         .get("success")
         .and_then(|v| v.as_bool())
@@ -558,20 +660,20 @@ fn format_certify_response(resp: &serde_json::Value) -> String {
         .get("state_hash")
         .and_then(|v| v.as_str())
         .unwrap_or("?");
-    let cert_len = resp
-        .get("certificate")
-        .and_then(|v| v.as_str())
-        .map_or(0, str::len);
-
     let verdict = if proof_of_absence {
-        "Proof of absence (entity not in graph)".to_string()
+        format!("Proof of absence: {absence}")
     } else {
         format!("Grounding: {grounding}")
     };
 
-    format!(
-        "{verdict}\nState hash: {state_hash}\nCertificate: {cert_len} base64 chars (re-verifiable offline)"
-    )
+    // The certificate is the proof: an agent that gets only its length has
+    // nothing to hand to anyone.
+    match resp.get("certificate").and_then(|v| v.as_str()) {
+        Some(certificate) => format!(
+            "{verdict}\nState hash: {state_hash}\nCertificate (KVQC, base64): {certificate}\nRe-verifiable offline: the graph state with this hash recomputes the same bytes."
+        ),
+        None => format!("{verdict}\nState hash: {state_hash}\nThe server returned no certificate."),
+    }
 }
 
 // =============================================================================
@@ -581,8 +683,9 @@ fn format_certify_response(resp: &serde_json::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        format_batch_ingest_response, format_certify_response, format_query_response,
-        format_retract_response,
+        CertifyParams, format_batch_ingest_response, format_certify_response,
+        format_query_response, format_retract_response, intersect_query, lookup_query, path_query,
+        traverse_query,
     };
     use serde_json::json;
 
@@ -687,30 +790,125 @@ mod tests {
     // --- format_certify_response ---
 
     #[test]
-    fn certify_proof_of_absence() {
+    fn certify_proof_of_absence_states_what_is_absent() {
         let resp = json!({
             "success": true, "found": false, "grounding": "unknown",
             "proof_of_absence": true, "state_hash": "abcd", "certificate": "S1ZRQw=="
         });
-        let text = format_certify_response(&resp);
-        assert!(text.contains("Proof of absence"));
-        assert!(text.contains("abcd"));
+        let text = format_certify_response(&resp, "no path from entity 1 to entity 5");
+        assert!(
+            text.starts_with("Proof of absence: no path from entity 1 to entity 5\n"),
+            "{text}"
+        );
+        assert!(text.contains("State hash: abcd"), "{text}");
     }
 
     #[test]
-    fn certify_fact() {
+    fn certify_returns_the_certificate_itself() {
+        // The proof is the bytes: its length alone left the agent nothing
+        // to hand to anyone.
         let resp = json!({
             "success": true, "found": true, "grounding": "fact",
             "proof_of_absence": false, "state_hash": "ef01", "certificate": "S1ZRQw=="
         });
-        let text = format_certify_response(&resp);
-        assert!(text.contains("Grounding: fact"));
+        let text = format_certify_response(&resp, "entity 1 is not in the graph");
+        assert!(text.starts_with("Grounding: fact\n"), "{text}");
+        assert!(
+            text.contains("Certificate (KVQC, base64): S1ZRQw==\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn certify_without_a_certificate_says_so() {
+        let resp = json!({
+            "success": true, "found": true, "grounding": "fact",
+            "proof_of_absence": false, "state_hash": "ef01"
+        });
+        let text = format_certify_response(&resp, "entity 1 is not in the graph");
+        assert!(
+            text.ends_with("The server returned no certificate."),
+            "{text}"
+        );
     }
 
     #[test]
     fn certify_error() {
         let resp = json!({ "success": false, "error": "Query failed: bad" });
-        assert!(format_certify_response(&resp).starts_with("Certify error:"));
+        assert!(format_certify_response(&resp, "-").starts_with("Certify error:"));
+    }
+
+    // --- CertifyParams::request ---
+
+    fn certify(params: serde_json::Value) -> Result<(serde_json::Value, String), String> {
+        serde_json::from_value::<CertifyParams>(params)
+            .map_err(|e| e.to_string())?
+            .request()
+    }
+
+    #[test]
+    fn certify_runs_the_query_its_tool_runs() {
+        // The same builders as kremis_lookup, kremis_traverse, kremis_path
+        // and kremis_intersect: a certificate is for the query the tool ran.
+        let cases = [
+            (json!({"query": "lookup", "entity_id": 7}), lookup_query(7)),
+            (
+                json!({"query": "traverse", "entity_id": 7, "depth": 3, "top_k": 2}),
+                traverse_query(7, Some(3), Some(2)),
+            ),
+            (
+                json!({"query": "traverse", "entity_id": 7}),
+                traverse_query(7, None, None),
+            ),
+            (
+                json!({"query": "path", "start_entity": 1, "end_entity": 5}),
+                path_query(1, 5),
+            ),
+            (
+                json!({"query": "intersect", "entities": [1, 2]}),
+                intersect_query(&[1, 2]),
+            ),
+        ];
+        for (params, expected) in cases {
+            let (query, _) = certify(params.clone()).unwrap();
+            assert_eq!(query, expected, "{params}");
+        }
+        assert_eq!(
+            path_query(1, 5),
+            json!({"type": "strongest_path", "start_entity": 1, "end_entity": 5})
+        );
+    }
+
+    #[test]
+    fn certify_states_the_absence_of_each_query() {
+        let absence = |params| certify(params).unwrap().1;
+        assert_eq!(
+            absence(json!({"query": "lookup", "entity_id": 7})),
+            "entity 7 is not in the graph"
+        );
+        assert_eq!(
+            absence(json!({"query": "path", "start_entity": 1, "end_entity": 5})),
+            "no path from entity 1 to entity 5"
+        );
+        assert_eq!(
+            absence(json!({"query": "intersect", "entities": [1, 2]})),
+            "no common connection of entities [1, 2]"
+        );
+    }
+
+    #[test]
+    fn certify_refuses_a_query_without_its_entities() {
+        for (params, needs) in [
+            (json!({"query": "lookup"}), "entity_id"),
+            (json!({"query": "traverse", "depth": 2}), "entity_id"),
+            (json!({"query": "path", "start_entity": 1}), "end_entity"),
+            (json!({"query": "intersect"}), "entities"),
+        ] {
+            let err = certify(params.clone()).unwrap_err();
+            assert!(err.contains(needs), "{params}: {err}");
+        }
+        // Properties are not certifiable: the format has no property evidence.
+        assert!(certify(json!({"query": "properties", "entity_id": 1})).is_err());
     }
 
     #[test]
@@ -733,12 +931,14 @@ mod tests {
     #[test]
     fn query_without_path_entities_reports_no_node_ids() {
         // A server that predates entity IDs: say so, never show its node IDs.
+        // The node ID is one no other part of the message can spell: the
+        // message names the bridge's version, and 0.27.0 contains a 7.
         let resp = json!({
-            "success": true, "found": true, "path": [7], "edges": [], "grounding": "fact"
+            "success": true, "found": true, "path": [987654321], "edges": [], "grounding": "fact"
         });
         let text = format_query_response(&resp);
         assert!(text.contains("without entity IDs"), "{text}");
-        assert!(!text.contains("7"), "a node ID leaked: {text}");
+        assert!(!text.contains("987654321"), "a node ID leaked: {text}");
     }
 
     #[test]

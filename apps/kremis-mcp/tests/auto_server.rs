@@ -374,3 +374,94 @@ fn a_sequence_through_the_bridge_creates_the_edge_traverse_follows() {
     bridge.stop();
     kill(pid);
 }
+
+/// `kremis_certify` certified only entity lookups, and reported the
+/// certificate's length instead of the certificate: an agent asked to prove
+/// that one service does not depend on another had no query to certify and no
+/// bytes to hand over. It now certifies the query `kremis_path` runs, and the
+/// certificate it returns is the one the server issues for that query.
+#[test]
+fn a_path_certificate_through_the_bridge_is_the_one_the_server_issues() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("kremis.db");
+    let kremis = kremis_bin();
+    let mut bridge = Bridge::start(&database, &kremis);
+
+    // Two chains that never meet: 1 -> 2 -> 3 and 4 -> 5.
+    for (request, chain) in [(1, vec![1, 2, 3]), (2, vec![4, 5])] {
+        let signals: Vec<Value> = chain
+            .iter()
+            .map(|entity| json!({"entity_id": entity, "attribute": "name", "value": format!("s{entity}")}))
+            .collect();
+        let text = bridge.call_tool(
+            request,
+            "kremis_ingest_sequence",
+            json!({"signals": signals}),
+        );
+        assert!(text.starts_with("Ingested"), "{text}");
+    }
+    let path = bridge.call_tool(
+        3,
+        "kremis_path",
+        json!({"start_entity": 1, "end_entity": 5}),
+    );
+    assert!(path.contains("Grounding: unknown"), "{path}");
+
+    let certified = bridge.call_tool(
+        4,
+        "kremis_certify",
+        json!({"query": "path", "start_entity": 1, "end_entity": 5}),
+    );
+    assert!(
+        certified.starts_with("Proof of absence: no path from entity 1 to entity 5\n"),
+        "{certified}"
+    );
+    let certificate = certified
+        .lines()
+        .find_map(|line| line.strip_prefix("Certificate (KVQC, base64): "))
+        .unwrap_or_else(|| panic!("no certificate: {certified}"));
+
+    // The server's own certificate for the same query, asked over HTTP.
+    let url = endpoint(&database)["url"].as_str().unwrap().to_string();
+    let issued: Value = tokio::runtime::Runtime::new().unwrap().block_on(async {
+        reqwest::Client::new()
+            .post(format!("{url}/certify"))
+            .json(&json!({"type": "strongest_path", "start_entity": 1, "end_entity": 5}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    });
+    assert_eq!(issued["proof_of_absence"], json!(true), "{issued}");
+    assert_eq!(
+        Some(certificate),
+        issued["certificate"].as_str(),
+        "{issued}"
+    );
+
+    // A path that exists is certified with the grounding kremis_path reports.
+    let path = bridge.call_tool(
+        5,
+        "kremis_path",
+        json!({"start_entity": 1, "end_entity": 3}),
+    );
+    let grounding = path
+        .lines()
+        .find(|line| line.starts_with("Grounding: "))
+        .unwrap_or_else(|| panic!("no grounding: {path}"));
+    let certified = bridge.call_tool(
+        6,
+        "kremis_certify",
+        json!({"query": "path", "start_entity": 1, "end_entity": 3}),
+    );
+    assert!(
+        certified.starts_with(&format!("{grounding}\n")),
+        "{certified}"
+    );
+
+    let pid = endpoint(&database)["pid"].as_u64().unwrap();
+    bridge.stop();
+    kill(pid);
+}
