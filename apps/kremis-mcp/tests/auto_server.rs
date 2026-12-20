@@ -354,11 +354,7 @@ fn a_sequence_through_the_bridge_creates_the_edge_traverse_follows() {
         status.contains("Nodes: 2") && status.contains("Edges: 1"),
         "{status}"
     );
-    let traversed = bridge.call_tool(
-        6,
-        "kremis_traverse",
-        json!({"entity_id": 1, "depth": 2}),
-    );
+    let traversed = bridge.call_tool(6, "kremis_traverse", json!({"entity_id": 1, "depth": 2}));
     assert!(traversed.contains("1 --(1)--> 2"), "{traversed}");
 
     // Asking for entity 1 answers on Alice. Read as a node ID, 1 was Bob,
