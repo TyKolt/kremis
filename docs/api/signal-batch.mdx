@@ -1,6 +1,6 @@
 ---
 title: "POST /signals"
-description: "Ingest a sequence of signals, creating edges between co-occurring entities."
+description: "Ingest a sequence of signals, creating an edge between the entities of each pair of adjacent signals."
 icon: "upload"
 ---
 
@@ -12,10 +12,11 @@ icon: "upload"
 
 Ingests an ordered sequence of entity–attribute–value triples.
 
-Unlike `POST /signal`, this endpoint calls `ingest_sequence()` internally,
-which analyses co-occurrence across adjacent signals: two entities that share
-the same attribute value in consecutive signals get an **edge created**
-(or incremented) between them.
+Unlike `POST /signal`, this endpoint calls `ingest_sequence()` internally.
+For every two consecutive signals, the edge from the first signal's entity to
+the second's is **created** (or its weight incremented). Attributes and values
+play no part. Two consecutive signals for the same entity create an edge from
+that entity to itself.
 
 <Note>
   Use this endpoint when you need a connected graph via HTTP. `POST /signal`

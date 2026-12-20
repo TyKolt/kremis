@@ -275,12 +275,13 @@ paths:
       summary: Ingest a sequence of signals
       description: |
         Ingests an ordered sequence of entity–attribute–value triples, creating
-        edges between entities that share values in adjacent signals.
+        an edge between the entities of each pair of adjacent signals.
 
-        Unlike `POST /signal`, this endpoint uses `ingest_sequence()` internally
-        which analyses co-occurrence across the full array. Two entities that
-        share the same attribute value in consecutive signals will have an edge
-        created (or incremented) between them.
+        Unlike `POST /signal`, this endpoint uses `ingest_sequence()` internally.
+        For every two consecutive signals, the edge from the first signal's
+        entity to the second's is created (or its weight incremented).
+        Attributes and values play no part. Two consecutive signals for the
+        same entity create an edge from that entity to itself.
 
         **Use this endpoint** when you want to build a connected graph via HTTP.
 
@@ -862,7 +863,7 @@ components:
 
     BatchIngestRequest:
       type: object
-      description: Ordered sequence of signals to ingest, creating edges between co-occurring entities.
+      description: Ordered sequence of signals to ingest, creating an edge between the entities of each pair of adjacent signals.
       required: [signals]
       properties:
         signals:
