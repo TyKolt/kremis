@@ -135,7 +135,9 @@ impl Bridge {
             .to_string()
     }
 
-    fn stop(mut self) {
+    /// Close stdin and wait for the bridge to exit. Returns what is left of
+    /// its stdout, so a test can check that the stream ends too.
+    fn stop(mut self) -> Receiver<String> {
         drop(self.stdin);
         let deadline = Instant::now() + Duration::from_secs(10);
         while self.child.try_wait().unwrap().is_none() {
@@ -144,6 +146,19 @@ impl Bridge {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
+        }
+        self.lines
+    }
+}
+
+/// Whether `lines` reaches end of stream within `within`.
+fn ends_within(lines: &Receiver<String>, within: Duration) -> bool {
+    let deadline = Instant::now() + within;
+    loop {
+        match lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(_) => {}
+            Err(RecvTimeoutError::Disconnected) => return true,
+            Err(RecvTimeoutError::Timeout) => return false,
         }
     }
 }
@@ -213,4 +228,33 @@ fn bridges_start_and_share_one_server_per_database() {
     fourth.stop();
 
     kill(restarted);
+}
+
+/// The server a bridge starts outlives the bridge, so it must not hold the
+/// bridge's stdio: those are the MCP client's pipes. On Windows a child
+/// inherits every inheritable handle of its parent, and the bridge's stdio
+/// handles are inheritable, since that is how the client passed them. A
+/// server that kept them left the client reading a stdout that never ended
+/// after the bridge had exited, until the server went idle 30 minutes later.
+#[test]
+fn a_bridge_that_exits_closes_its_stdout_while_its_server_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("kremis.db");
+    let kremis = kremis_bin();
+
+    let mut bridge = Bridge::start(&database, &kremis);
+    let status = bridge.call_tool(1, "kremis_status", json!({}));
+    assert!(status.contains("Nodes: 0"), "{status}");
+    let pid = endpoint(&database)["pid"].as_u64().unwrap();
+
+    let stdout = bridge.stop();
+    let ended = ends_within(&stdout, Duration::from_secs(10));
+
+    // `kill` fails on a process that is gone: the server was still running
+    // when the stream was checked, so it could have held the pipe.
+    kill(pid);
+    assert!(
+        ended,
+        "the bridge exited but its stdout did not end: the server it started holds the pipe"
+    );
 }

@@ -117,6 +117,7 @@ impl Launcher {
             .stdout(Stdio::from(out))
             .stderr(Stdio::from(err));
         detach(&mut command);
+        keep_stdio_from_children();
 
         let mut child = command.spawn().map_err(|e| {
             format!(
@@ -159,6 +160,57 @@ fn detach(command: &mut Command) {
 
 #[cfg(not(any(unix, windows)))]
 fn detach(_command: &mut Command) {}
+
+/// Make this bridge's stdin, stdout and stderr non-inheritable, so the
+/// server it starts does not hold them.
+///
+/// They are the MCP client's pipes, and the server outlives the bridge. On
+/// Windows `Command::spawn` creates the child with handle inheritance on: it
+/// receives every inheritable handle of this process, not only the stdio it
+/// is given, and the bridge's stdio handles are inheritable, since that is
+/// how the client passed them. A server holding them kept the client's pipes
+/// open after the bridge exited, for as long as the server ran. The flag
+/// only decides what a child receives; the bridge's own use of the handles
+/// is unchanged.
+///
+/// The `unsafe` call below is the exception CONTRIBUTING allows for platform
+/// calls: stable std has no safe way to limit what a child inherits.
+/// `CommandExt::inherit_handles(false)` (unstable) turns inheritance off
+/// altogether, which would also drop the log file the server gets as its
+/// stdout and stderr; choosing the handles (`raw_attribute`) is itself
+/// `unsafe`.
+///
+/// On Unix nothing leaks: the child's stdio replaces fds 0 to 2, and std
+/// opens every other descriptor close-on-exec.
+#[cfg(windows)]
+fn keep_stdio_from_children() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+
+    let streams = [
+        ("stdin", std::io::stdin().as_raw_handle()),
+        ("stdout", std::io::stdout().as_raw_handle()),
+        ("stderr", std::io::stderr().as_raw_handle()),
+    ];
+    for (stream, handle) in streams {
+        // Null: the stream is not attached, so there is nothing to inherit.
+        if handle.is_null() {
+            continue;
+        }
+        // SAFETY: `handle` is one of this process's standard handles, valid
+        // for the life of the process; the call changes only its inherit flag.
+        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
+            tracing::warn!(
+                stream,
+                error = %std::io::Error::last_os_error(),
+                "the server may inherit this stream and keep it open after the bridge exits"
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn keep_stdio_from_children() {}
 
 /// `<database>.endpoint`, the file a running server publishes.
 pub fn endpoint_path(database: &Path) -> PathBuf {

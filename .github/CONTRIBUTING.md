@@ -121,8 +121,8 @@ These are **denied** across the entire workspace:
 
 - Use `BTreeMap`/`BTreeSet` instead of `HashMap`/`HashSet` in `kremis-core`.
 - All `QueryResponse` constructors must include `properties: vec![]`, `grounding: "unknown".to_string()`, and `diagnostic: None`. Use `.with_diagnostic("reason")` on `not_found()` responses to populate the Diagnostic Side-Channel.
-- No `unsafe` in production code. Test-only `unsafe` (e.g., `std::env::set_var`) must include a `// SAFETY:` comment.
-- No new dependencies without prior discussion in an issue.
+- No `unsafe` in production code, except a platform call that stable Rust offers no safe way to make. Such a call sits alone in a small `#[cfg(...)]` function with a `// SAFETY:` comment, a test exercises it on that platform, and it goes as soon as a safe form exists. Example: `apps/kremis-mcp/src/launcher.rs` clears handle inheritance on Windows. Test-only `unsafe` (e.g., `std::env::set_var`) must include a `// SAFETY:` comment.
+- No new dependencies without prior discussion in an issue. Making a crate that is already in `Cargo.lock` a direct dependency is not a new dependency; say why in the pull request.
 
 ---
 

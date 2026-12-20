@@ -1481,7 +1481,7 @@ dependencies = [
 
 [[package]]
 name = "kremis"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "axum",
  "axum-test",
@@ -1504,7 +1504,7 @@ dependencies = [
 
 [[package]]
 name = "kremis-core"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "blake3",
  "criterion",
@@ -1518,7 +1518,7 @@ dependencies = [
 
 [[package]]
 name = "kremis-mcp"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "reqwest",
  "rmcp",
@@ -1530,6 +1530,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
