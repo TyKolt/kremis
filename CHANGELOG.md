@@ -2,6 +2,12 @@
 
 All notable changes to Kremis are documented in this file.
 
+## [0.25.0] - 2026-12-20
+
+### Features
+
+- Queries take entity IDs; the MCP bridge speaks only entities ([`faebde4`](https://github.com/TyKolt/kremis/commit/faebde4adfc13f9a5cd488d12de767ff37302c34))
+
 ## [0.24.0] - 2026-12-20
 
 ### Features
