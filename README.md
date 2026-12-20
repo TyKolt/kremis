@@ -174,7 +174,7 @@ Caveats, the counter-experiment, the noise in the curve, and the ground truth ar
 
 ## Quick Start
 
-Prebuilt binaries for Linux x86_64, macOS (Apple Silicon and Intel) and Windows x86_64 are attached to every [release](https://github.com/TyKolt/kremis/releases/latest), both `kremis` and `kremis-mcp` in one archive: see [Installation](https://kremis.mintlify.app/installation#prebuilt-binaries).
+Prebuilt binaries for Linux x86_64, macOS (Apple Silicon and Intel) and Windows x86_64 are attached to every [release](https://github.com/TyKolt/kremis/releases/latest), both `kremis` and `kremis-mcp` in one archive: see [Installation](https://kremis.mintlify.app/installation#prebuilt-binaries). For Claude Desktop, open [`kremis.mcpb`](https://github.com/TyKolt/kremis/releases/latest/download/kremis.mcpb) from the latest release.
 
 To build from source you need **Rust 1.89+** and Cargo.
 

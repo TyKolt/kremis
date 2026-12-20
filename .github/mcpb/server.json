@@ -1,0 +1,19 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.TyKolt/kremis",
+  "title": "Kremis",
+  "description": "A deterministic knowledge graph MCP server. Local, no LLM in the loop.",
+  "repository": {
+    "url": "https://github.com/TyKolt/kremis",
+    "source": "github"
+  },
+  "websiteUrl": "https://kremis.mintlify.app",
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

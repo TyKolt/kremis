@@ -53,7 +53,19 @@ never starts one.
 
 ## Claude Desktop
 
-Add to your `claude_desktop_config.json`:
+Download [`kremis.mcpb`](https://github.com/TyKolt/kremis/releases/latest/download/kremis.mcpb)
+from the latest release and open it with Claude Desktop, which shows an
+installation dialog. The bundle holds `kremis-mcp` and `kremis` for macOS
+(universal), Windows x86_64 and Linux x86_64, and serves the default database,
+`.kremis/kremis.db` in the home directory.
+
+<Note>
+  The bundle is not signed. On macOS, Gatekeeper may refuse to start an unsigned
+  binary; if the server does not start, use the manual configuration below with
+  binaries downloaded as in [Prebuilt Binaries](/installation#prebuilt-binaries).
+</Note>
+
+To configure it by hand instead, add to your `claude_desktop_config.json`:
 
 ```json
 {

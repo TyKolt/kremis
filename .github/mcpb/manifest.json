@@ -1,0 +1,38 @@
+{
+  "manifest_version": "0.3",
+  "name": "kremis",
+  "display_name": "Kremis",
+  "description": "A deterministic knowledge graph MCP server. Local, no LLM in the loop.",
+  "long_description": "Kremis stores what an agent ingests as a graph and labels every answer as fact, inference, or unknown. The bundle holds kremis-mcp and the kremis server for macOS, Windows and Linux x86_64. On the first tool call the bridge starts a server for ~/.kremis/kremis.db and shares it with every other MCP client on the same database.",
+  "author": {
+    "name": "TyKolt",
+    "url": "https://github.com/TyKolt"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TyKolt/kremis"
+  },
+  "homepage": "https://github.com/TyKolt/kremis",
+  "documentation": "https://kremis.mintlify.app/mcp/setup",
+  "support": "https://github.com/TyKolt/kremis/issues",
+  "license": "Apache-2.0",
+  "keywords": ["knowledge-graph", "memory", "deterministic", "grounding", "rust"],
+  "server": {
+    "type": "binary",
+    "entry_point": "server/linux/kremis-mcp",
+    "mcp_config": {
+      "command": "${__dirname}/server/linux/kremis-mcp",
+      "platform_overrides": {
+        "darwin": {
+          "command": "${__dirname}/server/darwin/kremis-mcp"
+        },
+        "win32": {
+          "command": "${__dirname}/server/win32/kremis-mcp"
+        }
+      }
+    }
+  },
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"]
+  }
+}
