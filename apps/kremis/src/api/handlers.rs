@@ -6,8 +6,8 @@ use super::{
     AppState,
     types::{
         BatchIngestRequest, BatchIngestResponse, CertifyResponse, ExportResponse, HealthResponse,
-        IngestRequest, IngestResponse, PropertyJson, QueryRequest, QueryResponse, RetractRequest,
-        RetractResponse, StageResponse, StatusResponse,
+        IngestRequest, IngestResponse, PropertyJson, QueryInput, QueryRequest, QueryResponse,
+        RetractRequest, RetractResponse, StageResponse, StatusResponse,
     },
 };
 use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
@@ -219,10 +219,27 @@ pub async fn retract_handler(
 /// Execute a query.
 pub async fn query_handler(
     State(state): State<AppState>,
-    Json(request): Json<QueryRequest>,
+    Json(input): Json<QueryInput>,
 ) -> impl IntoResponse {
     let session = state.session.read().await;
-    match execute_query_session(&session, &request) {
+    let request = match resolve_query(&session, input) {
+        Ok(Resolved::Query(request)) => request,
+        Ok(Resolved::MissingEntity(reason)) => {
+            return (
+                StatusCode::OK,
+                Json(QueryResponse::not_found().with_diagnostic(reason)),
+            );
+        }
+        Err(msg) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(QueryResponse::error(format!("Invalid query: {msg}"))),
+            );
+        }
+    };
+    match execute_query_session(&session, &request)
+        .and_then(|response| attach_entities(&session, response))
+    {
         Ok(response) => (StatusCode::OK, Json(response)),
         Err(e) => {
             let status = match &e {
@@ -235,6 +252,152 @@ pub async fn query_handler(
             )
         }
     }
+}
+
+/// An incoming query once the entities it names are resolved.
+enum Resolved {
+    /// The query in node space: what runs and what a certificate describes.
+    Query(QueryRequest),
+    /// The request names an entity the graph does not contain. Carries the
+    /// diagnostic: an absent entity is not an absent connection.
+    MissingEntity(&'static str),
+}
+
+/// The node a request names, given as a node ID or as an entity ID.
+///
+/// `Ok(None)`: the request names an entity the graph does not contain. A node
+/// ID passes through unchecked, so the node form behaves exactly as before.
+fn named_node(
+    session: &Session,
+    node_id: Option<u64>,
+    entity_id: Option<u64>,
+) -> Result<Option<u64>, String> {
+    match (node_id, entity_id) {
+        (Some(node), None) => Ok(Some(node)),
+        (None, Some(entity)) => Ok(session.lookup_entity(EntityId(entity)).map(|n| n.0)),
+        _ => Err("give exactly one of node_id and entity_id".to_string()),
+    }
+}
+
+/// Resolve the entities a request names to nodes, before anything runs.
+///
+/// `Err` carries the reason the request is malformed (a 400).
+fn resolve_query(session: &Session, input: QueryInput) -> Result<Resolved, String> {
+    const ENTITY_NOT_FOUND: &str = "entity_not_found";
+    let resolved = match input {
+        QueryInput::Lookup { entity_id } => Resolved::Query(QueryRequest::Lookup { entity_id }),
+        QueryInput::Traverse {
+            node_id,
+            entity_id,
+            depth,
+        } => match named_node(session, node_id, entity_id)? {
+            Some(node_id) => Resolved::Query(QueryRequest::Traverse { node_id, depth }),
+            None => Resolved::MissingEntity(ENTITY_NOT_FOUND),
+        },
+        QueryInput::TraverseFiltered {
+            node_id,
+            entity_id,
+            depth,
+            min_weight,
+            top_k,
+        } => match named_node(session, node_id, entity_id)? {
+            Some(node_id) => Resolved::Query(QueryRequest::TraverseFiltered {
+                node_id,
+                depth,
+                min_weight,
+                top_k,
+            }),
+            None => Resolved::MissingEntity(ENTITY_NOT_FOUND),
+        },
+        QueryInput::StrongestPath {
+            start,
+            end,
+            start_entity,
+            end_entity,
+        } => match (start, end, start_entity, end_entity) {
+            (Some(start), Some(end), None, None) => {
+                Resolved::Query(QueryRequest::StrongestPath { start, end })
+            }
+            (None, None, Some(start_entity), Some(end_entity)) => {
+                let start = session.lookup_entity(EntityId(start_entity));
+                let end = session.lookup_entity(EntityId(end_entity));
+                match (start, end) {
+                    (Some(start), Some(end)) => Resolved::Query(QueryRequest::StrongestPath {
+                        start: start.0,
+                        end: end.0,
+                    }),
+                    (None, _) => Resolved::MissingEntity("start_not_found"),
+                    (Some(_), None) => Resolved::MissingEntity("end_not_found"),
+                }
+            }
+            _ => {
+                return Err("give start and end, or start_entity and end_entity".to_string());
+            }
+        },
+        QueryInput::Intersect { nodes, entities } => match (nodes, entities) {
+            (Some(nodes), None) => Resolved::Query(QueryRequest::Intersect { nodes }),
+            (None, Some(entities)) => {
+                // Bound the list before resolving it: one lookup per entity.
+                if entities.len() < MIN_INTERSECT_NODES || entities.len() > MAX_INTERSECT_NODES {
+                    return Err(format!(
+                        "intersect takes {MIN_INTERSECT_NODES} to {MAX_INTERSECT_NODES} entities"
+                    ));
+                }
+                let nodes: Option<Vec<u64>> = entities
+                    .iter()
+                    .map(|e| session.lookup_entity(EntityId(*e)).map(|n| n.0))
+                    .collect();
+                match nodes {
+                    Some(nodes) => Resolved::Query(QueryRequest::Intersect { nodes }),
+                    None => Resolved::MissingEntity(ENTITY_NOT_FOUND),
+                }
+            }
+            _ => return Err("give exactly one of nodes and entities".to_string()),
+        },
+        QueryInput::Related {
+            node_id,
+            entity_id,
+            depth,
+        } => match named_node(session, node_id, entity_id)? {
+            Some(node_id) => Resolved::Query(QueryRequest::Related { node_id, depth }),
+            None => Resolved::MissingEntity(ENTITY_NOT_FOUND),
+        },
+        QueryInput::Properties { node_id, entity_id } => {
+            match named_node(session, node_id, entity_id)? {
+                Some(node_id) => Resolved::Query(QueryRequest::Properties { node_id }),
+                None => Resolved::MissingEntity(ENTITY_NOT_FOUND),
+            }
+        }
+    };
+    Ok(resolved)
+}
+
+/// The entity a node in a result stands for.
+///
+/// Every node is created for an entity, so a node in a result without one is
+/// a storage inconsistency: it fails the query rather than drop the field.
+fn entity_of(session: &Session, node: u64) -> Result<u64, KremisError> {
+    session
+        .entity_of(NodeId(node))?
+        .map(|e| e.0)
+        .ok_or(KremisError::NodeNotFound(NodeId(node)))
+}
+
+/// Add the entity of every node in the response, next to its node ID.
+fn attach_entities(
+    session: &Session,
+    mut response: QueryResponse,
+) -> Result<QueryResponse, KremisError> {
+    response.path_entities = response
+        .path
+        .iter()
+        .map(|n| entity_of(session, *n))
+        .collect::<Result<_, _>>()?;
+    for edge in &mut response.edges {
+        edge.from_entity = Some(entity_of(session, edge.from)?);
+        edge.to_entity = Some(entity_of(session, edge.to)?);
+    }
+    Ok(response)
 }
 
 /// Validate that depth is within bounds to prevent DoS.
@@ -575,14 +738,19 @@ fn query_descriptor(request: &QueryRequest) -> String {
 /// `Properties` queries are rejected: the `KVQC` format carries only canonical
 /// node/edge evidence, with no field for property values, so a `Properties`
 /// certificate could only assert a verdict it cannot let a verifier re-derive.
+///
+/// A query by entity is certified as the equivalent query by node, so the two
+/// give byte-identical certificates. A query that names an entity the graph
+/// does not contain has no node to describe and gets no certificate (404): the
+/// certificate of a `lookup` of that entity is the proof of its absence.
 pub async fn certify_handler(
     State(state): State<AppState>,
-    Json(request): Json<QueryRequest>,
+    Json(input): Json<QueryInput>,
 ) -> impl IntoResponse {
     // The certificate format has no property-evidence field, so a Properties
     // result cannot be honestly certified. Reject it rather than emit a hollow
     // "fact" with empty evidence. See docs/concepts/certificate-spec.mdx.
-    if matches!(request, QueryRequest::Properties { .. }) {
+    if matches!(input, QueryInput::Properties { .. }) {
         return (
             StatusCode::BAD_REQUEST,
             Json(CertifyResponse::error(
@@ -592,6 +760,24 @@ pub async fn certify_handler(
     }
 
     let session = state.session.read().await;
+
+    let request = match resolve_query(&session, input) {
+        Ok(Resolved::Query(request)) => request,
+        Ok(Resolved::MissingEntity(reason)) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(CertifyResponse::error(format!(
+                    "The query names an entity the graph does not contain ({reason}): certify a lookup of that entity to prove its absence"
+                ))),
+            );
+        }
+        Err(msg) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(CertifyResponse::error(format!("Invalid query: {msg}"))),
+            );
+        }
+    };
 
     let response = match execute_query_session(&session, &request) {
         Ok(r) => r,

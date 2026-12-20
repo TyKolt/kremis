@@ -1696,3 +1696,230 @@ async fn test_certify_rejects_properties_query() {
     assert!(resp.certificate.is_none());
     assert!(resp.error.is_some());
 }
+
+// =============================================================================
+// ONE ID SPACE: QUERIES BY ENTITY
+// =============================================================================
+//
+// In the populated graph entity 1 (Alice) is node 0 and entity 2 (Bob) is
+// node 1, so an entity ID read as a node ID lands on the wrong entity.
+
+/// Ask `/query` with a raw JSON body.
+async fn query_json(server: &TestServer, body: serde_json::Value) -> QueryResponse {
+    let response = server.post("/query").json(&body).await;
+    response.assert_status_ok();
+    response.json()
+}
+
+#[tokio::test]
+async fn test_traverse_by_entity_answers_on_that_entity() {
+    let (server, _guard) = create_populated_test_server();
+
+    // Asking for entity 1 must answer on Alice, not on node 1 (Bob).
+    let by_entity = query_json(
+        &server,
+        json!({"type": "traverse", "entity_id": 1, "depth": 1}),
+    )
+    .await;
+    let alice = query_json(&server, json!({"type": "lookup", "entity_id": 1})).await;
+    let by_node = query_json(
+        &server,
+        json!({"type": "traverse", "node_id": alice.path[0], "depth": 1}),
+    )
+    .await;
+
+    assert!(by_entity.found);
+    assert_eq!(by_entity.path_entities.first(), Some(&1));
+    assert_eq!(by_entity.path, by_node.path);
+    assert_eq!(by_entity.path_entities, by_node.path_entities);
+    assert_eq!(by_entity.edges.len(), by_node.edges.len());
+    assert_eq!(by_entity.grounding, by_node.grounding);
+}
+
+#[tokio::test]
+async fn test_query_reports_the_entity_of_every_node() {
+    let (server, _guard) = create_populated_test_server();
+
+    let resp = query_json(
+        &server,
+        json!({"type": "traverse_filtered", "entity_id": 1, "depth": 2, "min_weight": 0}),
+    )
+    .await;
+
+    assert_eq!(resp.path.len(), resp.path_entities.len());
+    assert!(!resp.edges.is_empty());
+    for edge in &resp.edges {
+        // Every node of the populated graph stands for an entity it is not.
+        assert_eq!(edge.from_entity, Some(edge.from + 1));
+        assert_eq!(edge.to_entity, Some(edge.to + 1));
+    }
+}
+
+#[tokio::test]
+async fn test_strongest_path_by_entity() {
+    let (server, _guard) = create_populated_test_server();
+
+    let resp = query_json(
+        &server,
+        json!({"type": "strongest_path", "start_entity": 1, "end_entity": 2}),
+    )
+    .await;
+
+    assert!(resp.found);
+    assert_eq!(resp.path_entities, vec![1, 2]);
+    assert_eq!(resp.grounding, "inference");
+}
+
+#[tokio::test]
+async fn test_strongest_path_names_the_missing_endpoint_entity() {
+    let (server, _guard) = create_populated_test_server();
+
+    let start = query_json(
+        &server,
+        json!({"type": "strongest_path", "start_entity": 99999, "end_entity": 2}),
+    )
+    .await;
+    let end = query_json(
+        &server,
+        json!({"type": "strongest_path", "start_entity": 1, "end_entity": 99999}),
+    )
+    .await;
+
+    assert!(!start.found);
+    assert_eq!(start.grounding, "unknown");
+    assert_eq!(start.diagnostic.as_deref(), Some("start_not_found"));
+    assert_eq!(end.diagnostic.as_deref(), Some("end_not_found"));
+}
+
+#[tokio::test]
+async fn test_intersect_and_properties_by_entity() {
+    let (server, _guard) = create_populated_test_server();
+
+    let common = query_json(&server, json!({"type": "intersect", "entities": [1, 2]})).await;
+    let alice = query_json(&server, json!({"type": "lookup", "entity_id": 1})).await;
+    let bob = query_json(&server, json!({"type": "lookup", "entity_id": 2})).await;
+    let common_by_node = query_json(
+        &server,
+        json!({"type": "intersect", "nodes": [alice.path[0], bob.path[0]]}),
+    )
+    .await;
+    assert_eq!(common.path, common_by_node.path);
+    assert_eq!(common.path_entities, common_by_node.path_entities);
+
+    let props = query_json(&server, json!({"type": "properties", "entity_id": 1})).await;
+    assert!(props.found);
+    assert_eq!(props.grounding, "fact");
+    assert!(
+        props
+            .properties
+            .iter()
+            .any(|p| p.attribute == "name" && p.value == "Alice"),
+        "entity 1 is Alice: {:?}",
+        props.properties
+    );
+}
+
+#[tokio::test]
+async fn test_unknown_entity_is_not_an_absent_connection() {
+    let (server, _guard) = create_populated_test_server();
+
+    for body in [
+        json!({"type": "traverse", "entity_id": 99999, "depth": 1}),
+        json!({"type": "related", "entity_id": 99999, "depth": 1}),
+        json!({"type": "properties", "entity_id": 99999}),
+        json!({"type": "intersect", "entities": [1, 99999]}),
+    ] {
+        let resp = query_json(&server, body.clone()).await;
+        assert!(resp.success, "{body}");
+        assert!(!resp.found, "{body}");
+        assert_eq!(resp.grounding, "unknown", "{body}");
+        assert_eq!(
+            resp.diagnostic.as_deref(),
+            Some("entity_not_found"),
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_query_names_exactly_one_id_space() {
+    let (server, _guard) = create_populated_test_server();
+
+    for body in [
+        json!({"type": "traverse", "node_id": 0, "entity_id": 1, "depth": 1}),
+        json!({"type": "traverse", "depth": 1}),
+        json!({"type": "properties"}),
+        json!({"type": "strongest_path", "start": 0, "end_entity": 2}),
+        json!({"type": "strongest_path", "start_entity": 1}),
+        json!({"type": "intersect", "nodes": [0, 1], "entities": [1, 2]}),
+        json!({"type": "intersect", "entities": [1]}),
+    ] {
+        let response = server.post("/query").json(&body).await;
+        response.assert_status_bad_request();
+        let resp: QueryResponse = response.json();
+        assert!(!resp.success, "{body}");
+        assert!(resp.error.is_some(), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn test_certify_by_entity_is_byte_identical_to_certify_by_node() {
+    let (server, _guard) = create_populated_test_server();
+
+    let alice = query_json(&server, json!({"type": "lookup", "entity_id": 1})).await;
+    let bob = query_json(&server, json!({"type": "lookup", "entity_id": 2})).await;
+    let (a, b) = (alice.path[0], bob.path[0]);
+
+    for (by_entity, by_node) in [
+        (
+            json!({"type": "traverse", "entity_id": 1, "depth": 2}),
+            json!({"type": "traverse", "node_id": a, "depth": 2}),
+        ),
+        (
+            json!({"type": "strongest_path", "start_entity": 1, "end_entity": 2}),
+            json!({"type": "strongest_path", "start": a, "end": b}),
+        ),
+        (
+            json!({"type": "intersect", "entities": [1, 2]}),
+            json!({"type": "intersect", "nodes": [a, b]}),
+        ),
+    ] {
+        let e: CertifyResponse = server.post("/certify").json(&by_entity).await.json();
+        let n: CertifyResponse = server.post("/certify").json(&by_node).await.json();
+        assert!(e.success, "{by_entity}");
+        assert!(e.certificate.is_some(), "{by_entity}");
+        assert_eq!(e.certificate, n.certificate, "{by_entity}");
+        assert_eq!(e.proof_of_absence, n.proof_of_absence, "{by_entity}");
+    }
+}
+
+#[tokio::test]
+async fn test_certify_unknown_entity_gives_no_certificate() {
+    let (server, _guard) = create_populated_test_server();
+
+    let response = server
+        .post("/certify")
+        .json(&json!({"type": "traverse", "entity_id": 99999, "depth": 1}))
+        .await;
+
+    response.assert_status_not_found();
+    let resp: CertifyResponse = response.json();
+    assert!(!resp.success);
+    assert!(!resp.proof_of_absence);
+    assert!(resp.certificate.is_none());
+    assert!(resp.error.as_deref().unwrap_or("").contains("lookup"));
+}
+
+#[tokio::test]
+async fn test_certify_rejects_properties_query_by_entity() {
+    let (server, _guard) = create_populated_test_server();
+
+    let response = server
+        .post("/certify")
+        .json(&json!({"type": "properties", "entity_id": 1}))
+        .await;
+
+    response.assert_status_bad_request();
+    let resp: CertifyResponse = response.json();
+    assert!(resp.certificate.is_none());
+}

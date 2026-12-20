@@ -36,8 +36,12 @@ Uses DFS with backtracking to find the simple path with maximum total weight bet
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `type` | string | Yes | Must be `"strongest_path"`. |
-| `start` | integer (u64) | Yes | Starting node ID. |
-| `end` | integer (u64) | Yes | Target node ID. |
+| `start` | integer (u64) | With `end` | Starting node ID. |
+| `end` | integer (u64) | With `start` | Target node ID. |
+| `start_entity` | integer (u64) | With `end_entity` | Starting entity ID, in place of `start`. |
+| `end_entity` | integer (u64) | With `start_entity` | Target entity ID, in place of `end`. |
+
+Give `start` and `end`, or `start_entity` and `end_entity` (see [Nodes and Entities](/api/overview#nodes-and-entities)).
 
 ## Response
 
@@ -48,10 +52,8 @@ Uses DFS with backtracking to find the simple path with maximum total weight bet
   "success": true,
   "found": true,
   "path": [0, 3, 5],
-  "edges": [
-    {"from": 0, "to": 3, "weight": 15},
-    {"from": 3, "to": 5, "weight": 12}
-  ],
+  "path_entities": [1, 4, 6],
+  "edges": [],
   "grounding": "inference",
   "error": null
 }
@@ -62,6 +64,7 @@ Uses DFS with backtracking to find the simple path with maximum total weight bet
   "success": true,
   "found": false,
   "path": [],
+  "path_entities": [],
   "edges": [],
   "grounding": "unknown",
   "error": null,
@@ -71,7 +74,9 @@ Uses DFS with backtracking to find the simple path with maximum total weight bet
 
 </CodeGroup>
 
-When `found` is `false`, `diagnostic` explains why: `start_not_found`, `end_not_found`, or `no_path` (both nodes exist but no path connects them).
+The response carries the path in `path` and `path_entities`; `edges` is empty.
+
+When `found` is `false`, `diagnostic` explains why: `start_not_found`, `end_not_found` (the node or entity does not exist), or `no_path` (both exist but no path connects them).
 
 ## Example
 
@@ -79,4 +84,9 @@ When `found` is `false`, `diagnostic` explains why: `start_not_found`, `end_not_
 curl -X POST http://localhost:8080/query \
      -H "Content-Type: application/json" \
      -d '{"type": "strongest_path", "start": 0, "end": 5}'
+
+# The same query by entity
+curl -X POST http://localhost:8080/query \
+     -H "Content-Type: application/json" \
+     -d '{"type": "strongest_path", "start_entity": 1, "end_entity": 6}'
 ```

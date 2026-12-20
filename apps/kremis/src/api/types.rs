@@ -235,7 +235,72 @@ impl RetractResponse {
 // QUERY REQUEST/RESPONSE
 // =============================================================================
 
-/// Query request (tagged union).
+/// Query request as it arrives on the wire (`POST /query`, `POST /certify`).
+///
+/// Every query that names nodes can name entities instead: `node_id` or
+/// `entity_id`; `start` and `end` or `start_entity` and `end_entity`; `nodes`
+/// or `entities`. A request names one of the two, never both.
+///
+/// The handler resolves entities to nodes before it runs anything, so what
+/// runs — and what a certificate describes — is always a [`QueryRequest`] in
+/// node space: a request by entity and the equivalent request by node give
+/// the same result and byte-identical certificates.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum QueryInput {
+    Lookup {
+        entity_id: u64,
+    },
+    Traverse {
+        #[serde(default)]
+        node_id: Option<u64>,
+        #[serde(default)]
+        entity_id: Option<u64>,
+        depth: usize,
+    },
+    TraverseFiltered {
+        #[serde(default)]
+        node_id: Option<u64>,
+        #[serde(default)]
+        entity_id: Option<u64>,
+        depth: usize,
+        min_weight: i64,
+        #[serde(default)]
+        top_k: Option<usize>,
+    },
+    StrongestPath {
+        #[serde(default)]
+        start: Option<u64>,
+        #[serde(default)]
+        end: Option<u64>,
+        #[serde(default)]
+        start_entity: Option<u64>,
+        #[serde(default)]
+        end_entity: Option<u64>,
+    },
+    Intersect {
+        #[serde(default)]
+        nodes: Option<Vec<u64>>,
+        #[serde(default)]
+        entities: Option<Vec<u64>>,
+    },
+    Related {
+        #[serde(default)]
+        node_id: Option<u64>,
+        #[serde(default)]
+        entity_id: Option<u64>,
+        depth: usize,
+    },
+    Properties {
+        #[serde(default)]
+        node_id: Option<u64>,
+        #[serde(default)]
+        entity_id: Option<u64>,
+    },
+}
+
+/// Query in node space (tagged union): the form that runs and that a
+/// certificate describes. On the wire it arrives as a [`QueryInput`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum QueryRequest {
@@ -286,6 +351,9 @@ pub struct QueryResponse {
     pub success: bool,
     pub found: bool,
     pub path: Vec<u64>,
+    /// The entity of each node in `path`, in the same order.
+    #[serde(default)]
+    pub path_entities: Vec<u64>,
     pub edges: Vec<EdgeJson>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[serde(default)]
@@ -304,6 +372,7 @@ impl QueryResponse {
             success: true,
             found: false,
             path: vec![],
+            path_entities: vec![],
             edges: vec![],
             properties: vec![],
             grounding: "unknown".to_string(),
@@ -317,6 +386,7 @@ impl QueryResponse {
             success: true,
             found: !path.is_empty(),
             path: path.iter().map(|n| n.0).collect(),
+            path_entities: vec![],
             edges: vec![],
             properties: vec![],
             grounding: "unknown".to_string(),
@@ -335,6 +405,8 @@ impl QueryResponse {
                         from: from.0,
                         to: to.0,
                         weight: weight.value(),
+                        from_entity: None,
+                        to_entity: None,
                     })
                     .collect()
             })
@@ -344,6 +416,7 @@ impl QueryResponse {
             success: true,
             found: !artifact.path.is_empty(),
             path: artifact.path.iter().map(|n| n.0).collect(),
+            path_entities: vec![],
             edges,
             properties: vec![],
             grounding: "unknown".to_string(),
@@ -357,6 +430,7 @@ impl QueryResponse {
             success: true,
             found: true,
             path: vec![],
+            path_entities: vec![],
             edges: vec![],
             grounding: "unknown".to_string(),
             properties,
@@ -370,6 +444,7 @@ impl QueryResponse {
             success: false,
             found: false,
             path: vec![],
+            path_entities: vec![],
             edges: vec![],
             properties: vec![],
             grounding: "unknown".to_string(),
@@ -385,11 +460,18 @@ impl QueryResponse {
 }
 
 /// Edge JSON representation.
+///
+/// `from` and `to` are node IDs. The `/query` handler fills `from_entity` and
+/// `to_entity` with the entities of those nodes before it responds.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EdgeJson {
     pub from: u64,
     pub to: u64,
     pub weight: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_entity: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_entity: Option<u64>,
 }
 
 // =============================================================================

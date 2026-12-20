@@ -5,7 +5,7 @@ icon: "code"
 ---
 
 **Base URL:** `http://localhost:8080`
-**Version:** 0.24.0
+**Version:** 0.25.0
 **License:** Apache 2.0
 
 ## Endpoints
@@ -79,7 +79,7 @@ Structured log fields (present in both modes, separately filterable in JSON):
 | `attribute` | Max 256 bytes |
 | `value` | Max 64 KB (65,536 bytes) |
 | `depth` | Max 100 |
-| `nodes` (intersect) | Max 100 items |
+| `nodes` / `entities` (intersect) | Max 100 items |
 
 ## Error Codes
 
@@ -87,9 +87,28 @@ Structured log fields (present in both modes, separately filterable in JSON):
 |--------|-------------|---------------|
 | `200` | Success | JSON |
 | `400` | Bad Request — invalid input | JSON with `error` field |
+| `404` | Not Found — `/signal/retract` names an entity or edge that does not exist; `/certify` names an entity that does not exist | JSON with `error` field |
 | `401` | Unauthorized — missing or invalid API key | Plain text |
 | `429` | Too Many Requests — rate limit exceeded | Plain text |
 | `500` | Internal Server Error | JSON with `error` field |
+
+## Nodes and Entities
+
+Kremis numbers the nodes of its graph itself: the entity you ingest under is not the node that stands for it. Entity 1 can be node 0.
+
+Every query that takes a node takes its entity instead. A request gives one or the other, never both:
+
+| Node field | Entity field | Queries |
+|------------|--------------|---------|
+| `node_id` | `entity_id` | `traverse`, `traverse_filtered`, `related`, `properties` |
+| `start`, `end` | `start_entity`, `end_entity` | `strongest_path` |
+| `nodes` | `entities` | `intersect` |
+
+A request that gives both, or neither, returns `400`. `lookup` takes only `entity_id`.
+
+Every `/query` response gives both IDs: `path_entities` holds the entity of each node in `path`, in the same order, and every edge carries `from_entity` and `to_entity` next to `from` and `to`.
+
+A query by entity and the same query by node return the same result, and [`/certify`](/api/certify) returns byte-identical certificates for the two.
 
 ## Query Response: Grounding Field
 
@@ -106,6 +125,7 @@ Every query response includes a `grounding` field that classifies the result:
   "success": true,
   "found": true,
   "path": [0],
+  "path_entities": [1],
   "edges": [],
   "grounding": "fact",
   "error": null
@@ -118,10 +138,10 @@ When `found` is `false`, an optional `diagnostic` field explains why:
 
 | Value | Meaning |
 |-------|---------|
-| `"entity_not_found"` | `lookup`: entity ID does not exist |
+| `"entity_not_found"` | `lookup`, or a query by entity: the entity ID does not exist |
 | `"node_not_found"` | `traverse`, `traverse_filtered`, `related`, `properties`: node ID does not exist |
-| `"start_not_found"` | `strongest_path`: start node does not exist |
-| `"end_not_found"` | `strongest_path`: end node does not exist |
+| `"start_not_found"` | `strongest_path`: start node or start entity does not exist |
+| `"end_not_found"` | `strongest_path`: end node or end entity does not exist |
 | `"no_path"` | `strongest_path`: both nodes exist but no path connects them |
 | `"no_common_neighbors"` | `intersect`: no node is reachable from all inputs |
 

@@ -23,12 +23,12 @@ fn test_health_response_default() {
 fn test_health_response_serialization() {
     let health = HealthResponse {
         status: "ok".to_string(),
-        version: "0.24.0".to_string(),
+        version: "0.25.0".to_string(),
     };
 
     let json = serde_json::to_string(&health).unwrap();
     assert!(json.contains("\"status\":\"ok\""));
-    assert!(json.contains("\"version\":\"0.24.0\""));
+    assert!(json.contains("\"version\":\"0.25.0\""));
 }
 
 #[test]
@@ -402,12 +402,16 @@ fn test_edge_json_serialization() {
         from: 1,
         to: 2,
         weight: 100,
+        from_entity: Some(7),
+        to_entity: Some(8),
     };
 
     let json = serde_json::to_string(&edge).unwrap();
     assert!(json.contains("\"from\":1"));
     assert!(json.contains("\"to\":2"));
     assert!(json.contains("\"weight\":100"));
+    assert!(json.contains("\"from_entity\":7"));
+    assert!(json.contains("\"to_entity\":8"));
 }
 
 #[test]

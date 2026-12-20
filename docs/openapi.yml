@@ -2,7 +2,7 @@ openapi: 3.1.0
 
 info:
   title: Kremis API
-  version: 0.24.0
+  version: 0.25.0
   description: |
     Kremis is a deterministic, graph-based memory engine for AI agents.
 
@@ -67,7 +67,7 @@ paths:
                 $ref: "#/components/schemas/HealthResponse"
               example:
                 status: ok
-                version: "0.24.0"
+                version: "0.25.0"
         "429":
           $ref: "#/components/responses/TooManyRequests"
 
@@ -380,6 +380,15 @@ paths:
         | `intersect` | Nodes reachable from all given nodes | ≤ 100 nodes |
         | `related` | Subgraph around a node | depth ≤ 100 |
         | `properties` | Key-value properties of a node | — |
+
+        **Nodes or entities.** Every query that takes a node takes its entity
+        instead: `entity_id` for `node_id`, `start_entity` and `end_entity`
+        for `start` and `end`, `entities` for `nodes`. A request gives one or
+        the other, never both (`400`). An entity the graph does not contain
+        returns `found: false` with `diagnostic: entity_not_found`
+        (`start_not_found` / `end_not_found` for `strongest_path`). Every
+        response gives the entity of each node: `path_entities` beside
+        `path`, `from_entity` and `to_entity` on each edge.
       tags: [queries]
       requestBody:
         required: true
@@ -399,6 +408,12 @@ paths:
                   type: traverse
                   node_id: 9876543210
                   depth: 3
+              traverse_by_entity:
+                summary: Traverse from an entity, depth 3
+                value:
+                  type: traverse
+                  entity_id: 12345678901234567
+                  depth: 3
               traverse_filtered:
                 summary: Traverse with weight filter
                 value:
@@ -412,6 +427,12 @@ paths:
                   type: strongest_path
                   start: 111
                   end: 999
+              strongest_path_by_entity:
+                summary: Highest-weight path between two entities
+                value:
+                  type: strongest_path
+                  start_entity: 12345678901234567
+                  end_entity: 76543210987654321
               intersect:
                 summary: Common nodes reachable from both
                 value:
@@ -442,13 +463,18 @@ paths:
                     success: true
                     found: true
                     path: [111, 222, 333]
+                    path_entities: [5001, 5002, 5003]
                     edges:
                       - from: 111
                         to: 222
                         weight: 15
+                        from_entity: 5001
+                        to_entity: 5002
                       - from: 222
                         to: 333
                         weight: 8
+                        from_entity: 5002
+                        to_entity: 5003
                     grounding: inference
                     error: null
                 not_found:
@@ -457,6 +483,7 @@ paths:
                     success: true
                     found: false
                     path: []
+                    path_entities: []
                     edges: []
                     grounding: unknown
                     error: null
@@ -467,6 +494,7 @@ paths:
                     success: true
                     found: true
                     path: []
+                    path_entities: []
                     edges: []
                     properties:
                       - attribute: name
@@ -476,7 +504,7 @@ paths:
                     grounding: fact
                     error: null
         "400":
-          description: Invalid query parameters (depth out of bounds, too many nodes).
+          description: Invalid query parameters (depth out of bounds, too many nodes, both or neither of a node field and its entity field).
           content:
             application/json:
               schema:
@@ -504,6 +532,12 @@ paths:
 
         The `properties` variant is not certifiable (the format carries no
         property evidence) and returns `400`.
+
+        A query may name entities in place of nodes, as in `/query`. The
+        server resolves them to nodes first, so a query by entity and the same
+        query by node return byte-identical certificates. A query that names
+        an entity the graph does not contain returns `404` and no
+        certificate; certify a `lookup` of that entity to prove its absence.
       tags: [observability]
       requestBody:
         required: true
@@ -556,6 +590,20 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/CertifyResponse"
+        "404":
+          description: The query names an entity the graph does not contain. No certificate.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CertifyResponse"
+              example:
+                success: false
+                found: false
+                grounding: unknown
+                proof_of_absence: false
+                state_hash: null
+                certificate: null
+                error: "The query names an entity the graph does not contain (entity_not_found): certify a lookup of that entity to prove its absence"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "429":
@@ -725,7 +773,7 @@ components:
         version:
           type: string
           description: Server version (semver).
-          example: "0.24.0"
+          example: "0.25.0"
 
     # -------------------------------------------------------------------------
     # Graph state
@@ -989,8 +1037,8 @@ components:
 
     TraverseQuery:
       type: object
-      description: BFS/DFS traversal from a node up to a given depth.
-      required: [type, node_id, depth]
+      description: BFS/DFS traversal from a node up to a given depth. Give `node_id` or `entity_id`.
+      required: [type, depth]
       properties:
         type:
           type: string
@@ -1001,6 +1049,12 @@ components:
           minimum: 0
           description: Starting node ID.
           example: 9876543210
+        entity_id:
+          type: integer
+          format: uint64
+          minimum: 0
+          description: Starting entity ID, in place of `node_id`.
+          example: 12345678901234567
         depth:
           type: integer
           minimum: 0
@@ -1010,8 +1064,8 @@ components:
 
     TraverseFilteredQuery:
       type: object
-      description: Traverse from a node, including only edges with weight ≥ `min_weight`.
-      required: [type, node_id, depth, min_weight]
+      description: Traverse from a node, including only edges with weight ≥ `min_weight`. Give `node_id` or `entity_id`.
+      required: [type, depth, min_weight]
       properties:
         type:
           type: string
@@ -1022,6 +1076,12 @@ components:
           minimum: 0
           description: Starting node ID.
           example: 9876543210
+        entity_id:
+          type: integer
+          format: uint64
+          minimum: 0
+          description: Starting entity ID, in place of `node_id`.
+          example: 12345678901234567
         depth:
           type: integer
           minimum: 0
@@ -1058,7 +1118,9 @@ components:
         bounded search finds no path, an exact breadth-first reachability pass
         decides whether one exists and returns the path with the fewest hops.
         `no_path` is reported only when no path connects the two nodes.
-      required: [type, start, end]
+
+        Give `start` and `end`, or `start_entity` and `end_entity`.
+      required: [type]
       properties:
         type:
           type: string
@@ -1075,11 +1137,23 @@ components:
           minimum: 0
           description: Destination node ID.
           example: 999
+        start_entity:
+          type: integer
+          format: uint64
+          minimum: 0
+          description: Source entity ID, in place of `start`.
+          example: 12345678901234567
+        end_entity:
+          type: integer
+          format: uint64
+          minimum: 0
+          description: Destination entity ID, in place of `end`.
+          example: 76543210987654321
 
     IntersectQuery:
       type: object
-      description: Find nodes reachable from all given nodes (set intersection of neighborhoods).
-      required: [type, nodes]
+      description: Find nodes reachable from all given nodes (set intersection of neighborhoods). Give `nodes` or `entities`.
+      required: [type]
       properties:
         type:
           type: string
@@ -1094,11 +1168,21 @@ components:
             minimum: 0
           description: Node IDs to intersect (2–100 nodes).
           example: [111, 222, 333]
+        entities:
+          type: array
+          minItems: 2
+          maxItems: 100
+          items:
+            type: integer
+            format: uint64
+            minimum: 0
+          description: Entity IDs to intersect (2–100 entities), in place of `nodes`.
+          example: [5001, 5002, 5003]
 
     RelatedQuery:
       type: object
-      description: Returns the subgraph around a node up to a given depth.
-      required: [type, node_id, depth]
+      description: Returns the subgraph around a node up to a given depth. Give `node_id` or `entity_id`.
+      required: [type, depth]
       properties:
         type:
           type: string
@@ -1109,6 +1193,12 @@ components:
           minimum: 0
           description: Center node ID.
           example: 9876543210
+        entity_id:
+          type: integer
+          format: uint64
+          minimum: 0
+          description: Center entity ID, in place of `node_id`.
+          example: 12345678901234567
         depth:
           type: integer
           minimum: 0
@@ -1118,8 +1208,8 @@ components:
 
     PropertiesQuery:
       type: object
-      description: Returns all key-value properties stored for a node.
-      required: [type, node_id]
+      description: Returns all key-value properties stored for a node. Give `node_id` or `entity_id`.
+      required: [type]
       properties:
         type:
           type: string
@@ -1130,6 +1220,12 @@ components:
           minimum: 0
           description: Node ID to retrieve properties for.
           example: 9876543210
+        entity_id:
+          type: integer
+          format: uint64
+          minimum: 0
+          description: Entity ID to retrieve properties for, in place of `node_id`.
+          example: 12345678901234567
 
     QueryResponse:
       type: object
@@ -1142,7 +1238,7 @@ components:
         - `fact` — direct lookup from stored data
         - `inference` — structurally derived from graph traversal
         - `unknown` — no supporting path exists
-      required: [success, found, path, edges, grounding]
+      required: [success, found, path, path_entities, edges, grounding]
       properties:
         success:
           type: boolean
@@ -1160,6 +1256,14 @@ components:
             minimum: 0
           description: Ordered list of node IDs in the result path.
           example: [111, 222, 333]
+        path_entities:
+          type: array
+          items:
+            type: integer
+            format: uint64
+            minimum: 0
+          description: The entity ID of each node in `path`, in the same order.
+          example: [5001, 5002, 5003]
         edges:
           type: array
           items:
@@ -1191,8 +1295,8 @@ components:
 
     EdgeJson:
       type: object
-      description: A directed, weighted edge between two nodes.
-      required: [from, to, weight]
+      description: A directed, weighted edge between two nodes, with the entity of each.
+      required: [from, to, weight, from_entity, to_entity]
       properties:
         from:
           type: integer
@@ -1206,6 +1310,18 @@ components:
           minimum: 0
           description: Destination node ID.
           example: 222
+        from_entity:
+          type: integer
+          format: uint64
+          minimum: 0
+          description: Entity ID of the source node.
+          example: 5001
+        to_entity:
+          type: integer
+          format: uint64
+          minimum: 0
+          description: Entity ID of the destination node.
+          example: 5002
         weight:
           type: integer
           format: int64

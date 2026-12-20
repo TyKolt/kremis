@@ -24,7 +24,8 @@ Find nodes that are neighbors of **all** input nodes (set intersection of neighb
 | Field | Type | Required | Constraints | Description |
 |-------|------|----------|-------------|-------------|
 | `type` | string | Yes | `"intersect"` | — |
-| `nodes` | array of u64 | Yes | Max 100 items | Node IDs to intersect. |
+| `nodes` | array of u64 | One of `nodes`, `entities` | 2-100 items | Node IDs to intersect. |
+| `entities` | array of u64 | One of `nodes`, `entities` | 2-100 items | Entity IDs to intersect, in place of `nodes`. |
 
 ## Response
 
@@ -35,6 +36,7 @@ Find nodes that are neighbors of **all** input nodes (set intersection of neighb
   "success": true,
   "found": true,
   "path": [5, 8],
+  "path_entities": [6, 9],
   "edges": [],
   "grounding": "inference",
   "error": null
@@ -46,6 +48,7 @@ Find nodes that are neighbors of **all** input nodes (set intersection of neighb
   "success": true,
   "found": false,
   "path": [],
+  "path_entities": [],
   "edges": [],
   "grounding": "unknown",
   "error": null,
@@ -55,7 +58,7 @@ Find nodes that are neighbors of **all** input nodes (set intersection of neighb
 
 </CodeGroup>
 
-The `path` array contains the node IDs that are connected to all input nodes. When `found` is `false`, `diagnostic` is `no_common_neighbors`.
+The `path` array contains the node IDs that are connected to all inputs, and `path_entities` their entity IDs. When `found` is `false`, `diagnostic` is `no_common_neighbors`, or `entity_not_found` when an input entity does not exist.
 
 ## Example
 
@@ -63,4 +66,9 @@ The `path` array contains the node IDs that are connected to all input nodes. Wh
 curl -X POST http://localhost:8080/query \
      -H "Content-Type: application/json" \
      -d '{"type": "intersect", "nodes": [0, 1, 2]}'
+
+# The same query by entity
+curl -X POST http://localhost:8080/query \
+     -H "Content-Type: application/json" \
+     -d '{"type": "intersect", "entities": [1, 2, 3]}'
 ```

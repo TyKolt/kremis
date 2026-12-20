@@ -35,6 +35,15 @@ Identical to `/query` — the tagged `QueryRequest`.
   so it returns `400 Bad Request`.
 </Note>
 
+A query may name entities in place of nodes (see
+[Nodes and Entities](/api/overview#nodes-and-entities)). The server resolves
+them to nodes before it certifies, so a query by entity and the same query by
+node return byte-identical certificates.
+
+A query that names an entity the graph does not contain returns
+`404 Not Found` and no certificate: there is no node for the certificate to
+describe. To prove that the entity is absent, certify a `lookup` of it.
+
 ## Response
 
 | Field | Type | Description |
@@ -82,6 +91,18 @@ Identical to `/query` — the tagged `QueryRequest`.
   "state_hash": null,
   "certificate": null,
   "error": "Properties queries are not certifiable: the certificate format carries no property evidence"
+}
+```
+
+```json 404 (unknown entity)
+{
+  "success": false,
+  "found": false,
+  "grounding": "unknown",
+  "proof_of_absence": false,
+  "state_hash": null,
+  "certificate": null,
+  "error": "The query names an entity the graph does not contain (entity_not_found): certify a lookup of that entity to prove its absence"
 }
 ```
 

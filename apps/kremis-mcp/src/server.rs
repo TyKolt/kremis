@@ -59,9 +59,9 @@ pub struct LookupParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct TraverseParams {
-    /// The starting node ID.
-    #[schemars(description = "The starting node ID")]
-    pub node_id: u64,
+    /// The entity ID to start from.
+    #[schemars(description = "The entity ID to start from")]
+    pub entity_id: u64,
     /// Traversal depth (default: 2, max: 100).
     #[schemars(description = "Traversal depth (default: 2, max: 100)")]
     pub depth: Option<u64>,
@@ -72,26 +72,26 @@ pub struct TraverseParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct PathParams {
-    /// Starting node ID.
-    #[schemars(description = "Starting node ID")]
-    pub start: u64,
-    /// Ending node ID.
-    #[schemars(description = "Ending node ID")]
-    pub end: u64,
+    /// The entity ID the path starts from.
+    #[schemars(description = "The entity ID the path starts from")]
+    pub start_entity: u64,
+    /// The entity ID the path ends at.
+    #[schemars(description = "The entity ID the path ends at")]
+    pub end_entity: u64,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct IntersectParams {
-    /// List of node IDs to find common connections between.
-    #[schemars(description = "List of node IDs to find common connections between")]
-    pub nodes: Vec<u64>,
+    /// The entity IDs to find common connections between.
+    #[schemars(description = "The entity IDs to find common connections between")]
+    pub entities: Vec<u64>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct PropertiesParams {
-    /// The node ID to get properties for.
-    #[schemars(description = "The node ID to get properties for")]
-    pub node_id: u64,
+    /// The entity ID to get properties for.
+    #[schemars(description = "The entity ID to get properties for")]
+    pub entity_id: u64,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -139,8 +139,8 @@ impl KremisMcp {
         let result = self.client.ingest(entity_id, &attribute, &value).await;
         match result {
             Ok(resp) => {
-                let text = if let Some(node_id) = resp.get("node_id").and_then(|v| v.as_u64()) {
-                    format!("Ingested successfully. Node ID: {node_id}")
+                let text = if resp.get("node_id").and_then(|v| v.as_u64()).is_some() {
+                    format!("Ingested successfully. Entity ID: {entity_id}")
                 } else if let Some(err) = resp.get("error").and_then(|v| v.as_str()) {
                     format!("Ingest failed: {err}")
                 } else {
@@ -165,9 +165,10 @@ impl KremisMcp {
             .iter()
             .map(|s| (s.entity_id, s.attribute.as_str(), s.value.as_str()))
             .collect();
+        let entities: Vec<u64> = signals.iter().map(|(entity, _, _)| *entity).collect();
         match self.client.ingest_sequence(&signals).await {
             Ok(resp) => Ok(CallToolResult::success(vec![Content::text(
-                format_batch_ingest_response(&resp),
+                format_batch_ingest_response(&resp, &entities),
             )])),
             Err(e) => Err(mcp_err(e)),
         }
@@ -190,7 +191,7 @@ impl KremisMcp {
         }
     }
 
-    #[tool(description = "Traverse the graph from a node to discover connected entities")]
+    #[tool(description = "Traverse the graph from an entity to discover connected entities")]
     async fn kremis_traverse(
         &self,
         params: Parameters<TraverseParams>,
@@ -198,7 +199,7 @@ impl KremisMcp {
         let depth = params.0.depth.unwrap_or(2);
         let query = serde_json::json!({
             "type": "traverse_filtered",
-            "node_id": params.0.node_id,
+            "entity_id": params.0.entity_id,
             "depth": depth,
             "min_weight": 0,
             "top_k": params.0.top_k,
@@ -211,15 +212,15 @@ impl KremisMcp {
         }
     }
 
-    #[tool(description = "Find the strongest weighted path between two nodes")]
+    #[tool(description = "Find the strongest weighted path between two entities")]
     async fn kremis_path(
         &self,
         params: Parameters<PathParams>,
     ) -> Result<CallToolResult, McpError> {
         let query = serde_json::json!({
             "type": "strongest_path",
-            "start": params.0.start,
-            "end": params.0.end,
+            "start_entity": params.0.start_entity,
+            "end_entity": params.0.end_entity,
         });
         match self.client.query(query).await {
             Ok(resp) => Ok(CallToolResult::success(vec![Content::text(
@@ -229,14 +230,14 @@ impl KremisMcp {
         }
     }
 
-    #[tool(description = "Find common connections between multiple nodes")]
+    #[tool(description = "Find common connections between multiple entities")]
     async fn kremis_intersect(
         &self,
         params: Parameters<IntersectParams>,
     ) -> Result<CallToolResult, McpError> {
         let query = serde_json::json!({
             "type": "intersect",
-            "nodes": params.0.nodes,
+            "entities": params.0.entities,
         });
         match self.client.query(query).await {
             Ok(resp) => Ok(CallToolResult::success(vec![Content::text(
@@ -269,14 +270,14 @@ impl KremisMcp {
         }
     }
 
-    #[tool(description = "Get all properties (attributes and values) of a specific node")]
+    #[tool(description = "Get all properties (attributes and values) of an entity")]
     async fn kremis_properties(
         &self,
         params: Parameters<PropertiesParams>,
     ) -> Result<CallToolResult, McpError> {
         let query = serde_json::json!({
             "type": "properties",
-            "node_id": params.0.node_id,
+            "entity_id": params.0.entity_id,
         });
         match self.client.query(query).await {
             Ok(resp) => Ok(CallToolResult::success(vec![Content::text(
@@ -355,7 +356,8 @@ impl ServerHandler for KremisMcp {
              other tools to traverse the graph, find paths and common \
              connections, inspect properties, retract edges, verify graph \
              integrity via BLAKE3 hash, and produce Verifiable Query \
-             Certificates (reproducible proofs, including proof of absence)."
+             Certificates (reproducible proofs, including proof of absence). \
+             Every tool takes and reports entity IDs."
                 .into(),
         );
         info.capabilities = ServerCapabilities::builder().enable_tools().build();
@@ -372,10 +374,12 @@ fn mcp_err(e: impl std::fmt::Display) -> McpError {
 // RESPONSE FORMATTING
 // =============================================================================
 
-/// Format a retract response JSON into human-readable text.
+/// Format a batch ingest response JSON into human-readable text.
 ///
 /// The HTTP `POST /signals` endpoint returns `{ success, ingested, node_ids, error }`.
-fn format_batch_ingest_response(resp: &serde_json::Value) -> String {
+/// The bridge reports the entities it sent, in order: node IDs never reach the
+/// agent, and a success with one node ID per signal is the proof each landed.
+fn format_batch_ingest_response(resp: &serde_json::Value, entities: &[u64]) -> String {
     let success = resp.get("success").and_then(serde_json::Value::as_bool);
     let ingested = resp.get("ingested").and_then(serde_json::Value::as_u64);
     let node_ids: Option<Vec<u64>> = resp
@@ -383,10 +387,10 @@ fn format_batch_ingest_response(resp: &serde_json::Value) -> String {
         .and_then(serde_json::Value::as_array)
         .and_then(|ids| ids.iter().map(serde_json::Value::as_u64).collect());
     match (success, ingested, node_ids) {
-        (Some(true), Some(count), Some(ids)) => {
-            let ids: Vec<String> = ids.iter().map(u64::to_string).collect();
+        (Some(true), Some(count), Some(ids)) if ids.len() == entities.len() => {
+            let ids: Vec<String> = entities.iter().map(u64::to_string).collect();
             format!(
-                "Ingested {count} signals. Node IDs, in order: [{}]",
+                "Ingested {count} signals. Entity IDs, in order: [{}]",
                 ids.join(", ")
             )
         }
@@ -413,7 +417,46 @@ fn format_retract_response(resp: &serde_json::Value) -> String {
     }
 }
 
-/// Format a query response JSON into human-readable text.
+/// The entity IDs a query response gives for its nodes.
+struct ResponseEntities {
+    /// `path_entities`: the entity of each node in `path`, in order.
+    path: Vec<u64>,
+    /// `from_entity` and `to_entity` of each edge, in order.
+    edges: Vec<(u64, u64)>,
+}
+
+/// Read the entity IDs of a query response. `None` when the server sent any
+/// node without its entity — a server older than this bridge.
+fn response_entities(resp: &serde_json::Value) -> Option<ResponseEntities> {
+    let path_len = resp
+        .get("path")
+        .and_then(|v| v.as_array())
+        .map_or(0, Vec::len);
+    let path: Vec<u64> = match resp.get("path_entities").and_then(|v| v.as_array()) {
+        Some(ids) => ids
+            .iter()
+            .map(serde_json::Value::as_u64)
+            .collect::<Option<_>>()?,
+        None => Vec::new(),
+    };
+    if path.len() != path_len {
+        return None;
+    }
+    let edges = match resp.get("edges").and_then(|v| v.as_array()) {
+        Some(edges) => edges
+            .iter()
+            .map(|e| {
+                let from = e.get("from_entity").and_then(|v| v.as_u64())?;
+                let to = e.get("to_entity").and_then(|v| v.as_u64())?;
+                Some((from, to))
+            })
+            .collect::<Option<_>>()?,
+        None => Vec::new(),
+    };
+    Some(ResponseEntities { path, edges })
+}
+
+/// Format a query response JSON into human-readable text, in entity IDs.
 fn format_query_response(resp: &serde_json::Value) -> String {
     let success = resp
         .get("success")
@@ -436,16 +479,20 @@ fn format_query_response(resp: &serde_json::Value) -> String {
         };
     }
 
+    // Node IDs never reach the agent: without the entities, report that
+    // instead of a result in the wrong ID space.
+    let Some(entities) = response_entities(resp) else {
+        return format!(
+            "The Kremis server answered without entity IDs, so the result cannot be reported. Run kremis {} or later.",
+            env!("CARGO_PKG_VERSION")
+        );
+    };
+
     let mut parts = Vec::new();
 
     // Path
-    if let Some(path) = resp.get("path").and_then(|v| v.as_array())
-        && !path.is_empty()
-    {
-        let ids: Vec<String> = path
-            .iter()
-            .filter_map(|v| v.as_u64().map(|n| n.to_string()))
-            .collect();
+    if !entities.path.is_empty() {
+        let ids: Vec<String> = entities.path.iter().map(u64::to_string).collect();
         parts.push(format!("Path: [{}]", ids.join(" -> ")));
     }
 
@@ -454,9 +501,7 @@ fn format_query_response(resp: &serde_json::Value) -> String {
         && !edges.is_empty()
     {
         parts.push(format!("Edges ({}):", edges.len()));
-        for edge in edges {
-            let from = edge.get("from").and_then(|v| v.as_u64()).unwrap_or(0);
-            let to = edge.get("to").and_then(|v| v.as_u64()).unwrap_or(0);
+        for (edge, (from, to)) in edges.iter().zip(&entities.edges) {
             let weight = edge.get("weight").and_then(|v| v.as_i64()).unwrap_or(0);
             parts.push(format!("  {from} --({weight})--> {to}"));
         }
@@ -544,11 +589,12 @@ mod tests {
     // --- format_batch_ingest_response ---
 
     #[test]
-    fn batch_ingest_success_lists_node_ids_in_order() {
+    fn batch_ingest_success_lists_entity_ids_in_order() {
+        // Entities 1, 1, 2 became nodes 0, 0, 1: the agent sees the entities.
         let resp = json!({"success": true, "ingested": 3, "node_ids": [0, 0, 1], "error": null});
         assert_eq!(
-            format_batch_ingest_response(&resp),
-            "Ingested 3 signals. Node IDs, in order: [0, 0, 1]"
+            format_batch_ingest_response(&resp, &[1, 1, 2]),
+            "Ingested 3 signals. Entity IDs, in order: [1, 1, 2]"
         );
     }
 
@@ -556,8 +602,8 @@ mod tests {
     fn batch_ingest_empty_sequence() {
         let resp = json!({"success": true, "ingested": 0, "node_ids": [], "error": null});
         assert_eq!(
-            format_batch_ingest_response(&resp),
-            "Ingested 0 signals. Node IDs, in order: []"
+            format_batch_ingest_response(&resp, &[]),
+            "Ingested 0 signals. Entity IDs, in order: []"
         );
     }
 
@@ -566,7 +612,7 @@ mod tests {
         let resp =
             json!({"success": false, "ingested": 0, "node_ids": [], "error": "Invalid signal: x"});
         assert_eq!(
-            format_batch_ingest_response(&resp),
+            format_batch_ingest_response(&resp, &[1]),
             "Ingest failed: Invalid signal: x"
         );
     }
@@ -575,7 +621,13 @@ mod tests {
     fn batch_ingest_unknown_response_fallback() {
         // A success without node IDs is not reported as a success.
         let resp = json!({"success": true, "ingested": 2});
-        assert!(format_batch_ingest_response(&resp).starts_with("Ingest response: "));
+        assert!(format_batch_ingest_response(&resp, &[1, 2]).starts_with("Ingest response: "));
+    }
+
+    #[test]
+    fn batch_ingest_short_of_one_node_per_signal_is_not_a_success() {
+        let resp = json!({"success": true, "ingested": 1, "node_ids": [0], "error": null});
+        assert!(format_batch_ingest_response(&resp, &[1, 2]).starts_with("Ingest response: "));
     }
 
     // --- format_retract_response ---
@@ -662,15 +714,49 @@ mod tests {
     }
 
     #[test]
-    fn query_found_with_edges() {
+    fn query_found_with_edges_reports_entities() {
+        // Nodes 0 -> 1 stand for entities 1 -> 2: only the entities show.
         let resp = json!({
             "found": true,
-            "edges": [{ "from": 1, "to": 2, "weight": 5 }],
-            "grounding": "fact"
+            "path": [0, 1],
+            "path_entities": [1, 2],
+            "edges": [{ "from": 0, "to": 1, "weight": 5, "from_entity": 1, "to_entity": 2 }],
+            "grounding": "inference"
         });
         let text = format_query_response(&resp);
-        assert!(text.contains("1 --"));
-        assert!(text.contains("2"));
-        assert!(text.contains("fact"));
+        assert!(text.contains("Path: [1 -> 2]"), "{text}");
+        assert!(text.contains("  1 --(5)--> 2"), "{text}");
+        assert!(!text.contains("0"), "a node ID leaked: {text}");
+        assert!(text.contains("inference"));
+    }
+
+    #[test]
+    fn query_without_path_entities_reports_no_node_ids() {
+        // A server that predates entity IDs: say so, never show its node IDs.
+        let resp = json!({
+            "success": true, "found": true, "path": [7], "edges": [], "grounding": "fact"
+        });
+        let text = format_query_response(&resp);
+        assert!(text.contains("without entity IDs"), "{text}");
+        assert!(!text.contains("7"), "a node ID leaked: {text}");
+    }
+
+    #[test]
+    fn query_without_edge_entities_reports_no_node_ids() {
+        let resp = json!({
+            "success": true, "found": true, "path": [], "path_entities": [],
+            "edges": [{ "from": 3, "to": 4, "weight": 2 }], "grounding": "inference"
+        });
+        assert!(format_query_response(&resp).contains("without entity IDs"));
+    }
+
+    #[test]
+    fn properties_response_needs_no_entities() {
+        let resp = json!({
+            "success": true, "found": true, "path": [], "edges": [],
+            "properties": [{ "attribute": "name", "value": "Alice" }], "grounding": "fact"
+        });
+        let text = format_query_response(&resp);
+        assert!(text.contains("name: Alice"), "{text}");
     }
 }

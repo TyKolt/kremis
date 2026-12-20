@@ -25,7 +25,8 @@ Retrieve the subgraph of nodes and edges reachable from a starting node up to a 
 | Field | Type | Required | Constraints | Description |
 |-------|------|----------|-------------|-------------|
 | `type` | string | Yes | `"related"` | — |
-| `node_id` | integer (u64) | Yes | — | Starting node. |
+| `node_id` | integer (u64) | One of `node_id`, `entity_id` | — | Starting node. |
+| `entity_id` | integer (u64) | One of `node_id`, `entity_id` | — | Starting entity, in place of `node_id`. |
 | `depth` | integer | Yes | 0-100 | Maximum depth. |
 
 ## Response
@@ -37,9 +38,10 @@ Retrieve the subgraph of nodes and edges reachable from a starting node up to a 
   "success": true,
   "found": true,
   "path": [0, 1, 2],
+  "path_entities": [1, 2, 3],
   "edges": [
-    {"from": 0, "to": 1, "weight": 10},
-    {"from": 0, "to": 2, "weight": 7}
+    {"from": 0, "to": 1, "weight": 10, "from_entity": 1, "to_entity": 2},
+    {"from": 0, "to": 2, "weight": 7, "from_entity": 1, "to_entity": 3}
   ],
   "grounding": "inference",
   "error": null
@@ -51,6 +53,7 @@ Retrieve the subgraph of nodes and edges reachable from a starting node up to a 
   "success": true,
   "found": false,
   "path": [],
+  "path_entities": [],
   "edges": [],
   "grounding": "unknown",
   "error": null,
@@ -60,7 +63,7 @@ Retrieve the subgraph of nodes and edges reachable from a starting node up to a 
 
 </CodeGroup>
 
-When `found` is `false`, `diagnostic` explains why (e.g. `node_not_found`).
+When `found` is `false`, `diagnostic` explains why: `node_not_found`, or `entity_not_found` for a request by entity.
 
 ## Example
 
@@ -68,4 +71,9 @@ When `found` is `false`, `diagnostic` explains why (e.g. `node_not_found`).
 curl -X POST http://localhost:8080/query \
      -H "Content-Type: application/json" \
      -d '{"type": "related", "node_id": 0, "depth": 2}'
+
+# The same query by entity
+curl -X POST http://localhost:8080/query \
+     -H "Content-Type: application/json" \
+     -d '{"type": "related", "entity_id": 1, "depth": 2}'
 ```

@@ -10,7 +10,7 @@ icon: "route"
 
 **Authentication:** Required (if enabled)
 
-BFS traversal from a starting node. Optionally filter by minimum edge weight.
+BFS traversal from a starting node, named by its node ID or by its entity ID (see [Nodes and Entities](/api/overview#nodes-and-entities)). Optionally filter by minimum edge weight.
 
 ## Standard Traverse
 
@@ -25,7 +25,8 @@ BFS traversal from a starting node. Optionally filter by minimum edge weight.
 | Field | Type | Required | Constraints | Description |
 |-------|------|----------|-------------|-------------|
 | `type` | string | Yes | `"traverse"` | — |
-| `node_id` | integer (u64) | Yes | — | Starting node. |
+| `node_id` | integer (u64) | One of `node_id`, `entity_id` | — | Starting node. |
+| `entity_id` | integer (u64) | One of `node_id`, `entity_id` | — | Starting entity, in place of `node_id`. |
 | `depth` | integer | Yes | 0-100 | Maximum traversal depth. |
 
 ## Filtered Traverse
@@ -61,9 +62,10 @@ Include only edges above a minimum weight, and optionally limit to the K highest
   "success": true,
   "found": true,
   "path": [0, 1, 2],
+  "path_entities": [1, 2, 3],
   "edges": [
-    {"from": 0, "to": 1, "weight": 10},
-    {"from": 1, "to": 2, "weight": 5}
+    {"from": 0, "to": 1, "weight": 10, "from_entity": 1, "to_entity": 2},
+    {"from": 1, "to": 2, "weight": 5, "from_entity": 2, "to_entity": 3}
   ],
   "grounding": "inference",
   "error": null
@@ -75,6 +77,7 @@ Include only edges above a minimum weight, and optionally limit to the K highest
   "success": true,
   "found": false,
   "path": [],
+  "path_entities": [],
   "edges": [],
   "grounding": "unknown",
   "error": null,
@@ -84,7 +87,7 @@ Include only edges above a minimum weight, and optionally limit to the K highest
 
 </CodeGroup>
 
-When `found` is `false`, `diagnostic` explains why (e.g. `node_not_found`).
+When `found` is `false`, `diagnostic` explains why: `node_not_found`, or `entity_not_found` for a request by entity.
 
 ## Examples
 
@@ -93,6 +96,11 @@ When `found` is `false`, `diagnostic` explains why (e.g. `node_not_found`).
 curl -X POST http://localhost:8080/query \
      -H "Content-Type: application/json" \
      -d '{"type": "traverse", "node_id": 0, "depth": 3}'
+
+# The same traverse, starting from entity 1
+curl -X POST http://localhost:8080/query \
+     -H "Content-Type: application/json" \
+     -d '{"type": "traverse", "entity_id": 1, "depth": 3}'
 
 # Filtered traverse (stable edges only, weight >= 10)
 curl -X POST http://localhost:8080/query \

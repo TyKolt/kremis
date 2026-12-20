@@ -347,14 +347,32 @@ fn a_sequence_through_the_bridge_creates_the_edge_traverse_follows() {
             {"entity_id": 2, "attribute": "role", "value": "engineer"}
         ]}),
     );
-    assert_eq!(ingested, "Ingested 2 signals. Node IDs, in order: [0, 1]");
+    // Entity 1 is node 0 and entity 2 is node 1: the bridge speaks entities.
+    assert_eq!(ingested, "Ingested 2 signals. Entity IDs, in order: [1, 2]");
     let status = bridge.call_tool(5, "kremis_status", json!({}));
     assert!(
         status.contains("Nodes: 2") && status.contains("Edges: 1"),
         "{status}"
     );
-    let traversed = bridge.call_tool(6, "kremis_traverse", json!({"node_id": 0, "depth": 2}));
-    assert!(traversed.contains("0 --(1)--> 1"), "{traversed}");
+    let traversed = bridge.call_tool(
+        6,
+        "kremis_traverse",
+        json!({"entity_id": 1, "depth": 2}),
+    );
+    assert!(traversed.contains("1 --(1)--> 2"), "{traversed}");
+
+    // Asking for entity 1 answers on Alice. Read as a node ID, 1 was Bob,
+    // and the answer came back "name: Bob" with grounding `fact`.
+    let properties = bridge.call_tool(7, "kremis_properties", json!({"entity_id": 1}));
+    assert!(properties.contains("name: Alice"), "{properties}");
+    assert!(!properties.contains("name: Bob"), "{properties}");
+    assert!(!properties.contains("role: engineer"), "{properties}");
+    let path = bridge.call_tool(
+        8,
+        "kremis_path",
+        json!({"start_entity": 1, "end_entity": 2}),
+    );
+    assert!(path.contains("Path: [1 -> 2]"), "{path}");
 
     let pid = endpoint(&database)["pid"].as_u64().unwrap();
     bridge.stop();

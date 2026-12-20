@@ -49,15 +49,15 @@ cargo test --workspace
          -H "Content-Type: application/json" \
          -d '{"type": "lookup", "entity_id": 1}'
 
-    # Traverse from node 0, depth 3
+    # Traverse from entity 1 (Alice), depth 3
     curl -X POST http://localhost:8080/query \
          -H "Content-Type: application/json" \
-         -d '{"type": "traverse", "node_id": 0, "depth": 3}'
+         -d '{"type": "traverse", "entity_id": 1, "depth": 3}'
 
-    # Get properties of node 0
+    # Get properties of entity 1 (Alice)
     curl -X POST http://localhost:8080/query \
          -H "Content-Type: application/json" \
-         -d '{"type": "properties", "node_id": 0}'
+         -d '{"type": "properties", "entity_id": 1}'
     ```
   </Step>
 </Steps>

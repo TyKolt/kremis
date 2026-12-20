@@ -6,16 +6,18 @@ icon: "wrench"
 
 The MCP server exposes the following tools, each mapping directly to a Kremis HTTP API endpoint.
 
+Every tool takes and reports entity IDs: the IDs you ingest under are the IDs you query by. The graph's internal node IDs never reach the agent.
+
 | Tool | HTTP Equivalent | Description |
 |------|----------------|-------------|
 | `kremis_ingest` | `POST /signal` | Ingest a signal (entity, attribute, value); creates no edge |
 | `kremis_ingest_sequence` | `POST /signals` | Ingest signals in order, with an edge from each entity to the next |
 | `kremis_lookup` | `POST /query` (lookup) | Look up an entity by ID |
-| `kremis_traverse` | `POST /query` (traverse_filtered) | Traverse graph from a node; optional `top_k` limit |
-| `kremis_path` | `POST /query` (strongest_path) | Find the strongest path between two nodes |
-| `kremis_intersect` | `POST /query` (intersect) | Find nodes connected to all input nodes |
+| `kremis_traverse` | `POST /query` (traverse_filtered) | Traverse the graph from an entity; optional `top_k` limit |
+| `kremis_path` | `POST /query` (strongest_path) | Find the strongest path between two entities |
+| `kremis_intersect` | `POST /query` (intersect) | Find entities connected to all input entities |
 | `kremis_status` | `GET /status` | Get graph statistics |
-| `kremis_properties` | `POST /query` (properties) | Get properties of a node |
+| `kremis_properties` | `POST /query` (properties) | Get properties of an entity |
 | `kremis_retract` | `POST /signal/retract` | Decrement edge weight between two entities |
 | `kremis_hash` | `GET /hash` | Get the canonical BLAKE3 hash of the graph |
 | `kremis_certify` | `POST /certify` (lookup) | Verifiable Query Certificate: reproducible proof of a fact, or proof of absence |
@@ -51,7 +53,7 @@ Records the edge `1 -> 2`. Sending the same sequence again raises its weight to 
 
 ### kremis_lookup
 
-Look up a node by entity ID.
+Check whether an entity is in the graph.
 
 ```json
 {
@@ -61,11 +63,11 @@ Look up a node by entity ID.
 
 ### kremis_traverse
 
-Traverse the graph from a starting node. Optionally limit results to the K highest-weight edges.
+Traverse the graph from an entity. Optionally limit results to the K highest-weight edges.
 
 ```json
 {
-  "node_id": 0,
+  "entity_id": 1,
   "depth": 3,
   "top_k": 10
 }
@@ -77,22 +79,24 @@ Traverse the graph from a starting node. Optionally limit results to the K highe
 
 ### kremis_path
 
-Find the strongest path between two nodes.
+Find the strongest path between two entities.
 
 ```json
 {
-  "start": 0,
-  "end": 5
+  "start_entity": 1,
+  "end_entity": 5
 }
 ```
 
+If either entity is not in the graph, the reason is `start_not_found` or `end_not_found`, not `no_path`.
+
 ### kremis_intersect
 
-Find common connections between nodes.
+Find common connections between entities.
 
 ```json
 {
-  "nodes": [0, 1, 2]
+  "entities": [1, 2, 3]
 }
 ```
 
@@ -102,11 +106,11 @@ No parameters required. Returns node count, edge count, and density.
 
 ### kremis_properties
 
-Get all properties of a node.
+Get all properties of an entity.
 
 ```json
 {
-  "node_id": 0
+  "entity_id": 1
 }
 ```
 
