@@ -1,6 +1,7 @@
 //! # Kremis MCP Server
 //!
-//! Implements `ServerHandler` with 10 MCP tools that proxy to the Kremis HTTP API.
+//! Implements `ServerHandler` with the MCP tools, each of which proxies to a
+//! Kremis HTTP API endpoint.
 
 use crate::client::KremisClient;
 use rmcp::{
@@ -32,12 +33,21 @@ pub struct IngestParams {
     /// The entity ID (numeric identifier).
     #[schemars(description = "The entity ID (numeric identifier)")]
     pub entity_id: u64,
-    /// The attribute name (e.g. "name", "type", "connected_to").
-    #[schemars(description = "The attribute name (e.g. 'name', 'type', 'connected_to')")]
+    /// The attribute name (e.g. "name", "type").
+    #[schemars(description = "The attribute name (e.g. 'name', 'type')")]
     pub attribute: String,
     /// The value for this attribute.
     #[schemars(description = "The value for this attribute")]
     pub value: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct IngestSequenceParams {
+    /// The signals, in order.
+    #[schemars(
+        description = "The signals, in order. Each signal's entity gets an edge to the next signal's entity"
+    )]
+    pub signals: Vec<IngestParams>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -114,7 +124,9 @@ impl KremisMcp {
         }
     }
 
-    #[tool(description = "Add an entity or relation to the Kremis knowledge graph")]
+    #[tool(
+        description = "Record one attribute value of an entity. Creates no edge between entities: to relate entities, use kremis_ingest_sequence"
+    )]
     async fn kremis_ingest(
         &self,
         params: Parameters<IngestParams>,
@@ -136,6 +148,27 @@ impl KremisMcp {
                 };
                 Ok(CallToolResult::success(vec![Content::text(text)]))
             }
+            Err(e) => Err(mcp_err(e)),
+        }
+    }
+
+    #[tool(
+        description = "Ingest signals in order and add an edge from each signal's entity to the next signal's entity: this is how entities are related. [A, B] records the edge A -> B; sending it again raises the edge weight. Two adjacent signals for the same entity add an edge from it to itself"
+    )]
+    async fn kremis_ingest_sequence(
+        &self,
+        params: Parameters<IngestSequenceParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let signals: Vec<(u64, &str, &str)> = params
+            .0
+            .signals
+            .iter()
+            .map(|s| (s.entity_id, s.attribute.as_str(), s.value.as_str()))
+            .collect();
+        match self.client.ingest_sequence(&signals).await {
+            Ok(resp) => Ok(CallToolResult::success(vec![Content::text(
+                format_batch_ingest_response(&resp),
+            )])),
             Err(e) => Err(mcp_err(e)),
         }
     }
@@ -316,11 +349,13 @@ impl ServerHandler for KremisMcp {
     fn get_info(&self) -> ServerConfig {
         let mut info = ServerConfig::default();
         info.instructions = Some(
-            "Kremis knowledge graph server. Use tools to ingest entities, \
-             query relationships, traverse the graph, inspect properties, \
-             retract edges, verify graph integrity via BLAKE3 hash, and \
-             produce Verifiable Query Certificates (reproducible proofs, \
-             including proof of absence)."
+            "Kremis knowledge graph server. kremis_ingest records an attribute \
+             of an entity; kremis_ingest_sequence also adds an edge from each \
+             entity to the next, which is how relations are recorded. Use the \
+             other tools to traverse the graph, find paths and common \
+             connections, inspect properties, retract edges, verify graph \
+             integrity via BLAKE3 hash, and produce Verifiable Query \
+             Certificates (reproducible proofs, including proof of absence)."
                 .into(),
         );
         info.capabilities = ServerCapabilities::builder().enable_tools().build();
@@ -339,6 +374,29 @@ fn mcp_err(e: impl std::fmt::Display) -> McpError {
 
 /// Format a retract response JSON into human-readable text.
 ///
+/// The HTTP `POST /signals` endpoint returns `{ success, ingested, node_ids, error }`.
+fn format_batch_ingest_response(resp: &serde_json::Value) -> String {
+    let success = resp.get("success").and_then(serde_json::Value::as_bool);
+    let ingested = resp.get("ingested").and_then(serde_json::Value::as_u64);
+    let node_ids: Option<Vec<u64>> = resp
+        .get("node_ids")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|ids| ids.iter().map(serde_json::Value::as_u64).collect());
+    match (success, ingested, node_ids) {
+        (Some(true), Some(count), Some(ids)) => {
+            let ids: Vec<String> = ids.iter().map(u64::to_string).collect();
+            format!(
+                "Ingested {count} signals. Node IDs, in order: [{}]",
+                ids.join(", ")
+            )
+        }
+        _ => match resp.get("error").and_then(serde_json::Value::as_str) {
+            Some(err) => format!("Ingest failed: {err}"),
+            None => format!("Ingest response: {resp}"),
+        },
+    }
+}
+
 /// The HTTP `POST /signal/retract` endpoint returns `{ success, new_weight, error }`.
 fn format_retract_response(resp: &serde_json::Value) -> String {
     if resp
@@ -477,8 +535,48 @@ fn format_certify_response(resp: &serde_json::Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_certify_response, format_query_response, format_retract_response};
+    use super::{
+        format_batch_ingest_response, format_certify_response, format_query_response,
+        format_retract_response,
+    };
     use serde_json::json;
+
+    // --- format_batch_ingest_response ---
+
+    #[test]
+    fn batch_ingest_success_lists_node_ids_in_order() {
+        let resp = json!({"success": true, "ingested": 3, "node_ids": [0, 0, 1], "error": null});
+        assert_eq!(
+            format_batch_ingest_response(&resp),
+            "Ingested 3 signals. Node IDs, in order: [0, 0, 1]"
+        );
+    }
+
+    #[test]
+    fn batch_ingest_empty_sequence() {
+        let resp = json!({"success": true, "ingested": 0, "node_ids": [], "error": null});
+        assert_eq!(
+            format_batch_ingest_response(&resp),
+            "Ingested 0 signals. Node IDs, in order: []"
+        );
+    }
+
+    #[test]
+    fn batch_ingest_error_shows_message() {
+        let resp =
+            json!({"success": false, "ingested": 0, "node_ids": [], "error": "Invalid signal: x"});
+        assert_eq!(
+            format_batch_ingest_response(&resp),
+            "Ingest failed: Invalid signal: x"
+        );
+    }
+
+    #[test]
+    fn batch_ingest_unknown_response_fallback() {
+        // A success without node IDs is not reported as a success.
+        let resp = json!({"success": true, "ingested": 2});
+        assert!(format_batch_ingest_response(&resp).starts_with("Ingest response: "));
+    }
 
     // --- format_retract_response ---
 

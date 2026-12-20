@@ -313,3 +313,50 @@ fn a_bridge_that_exits_closes_its_stdout_while_its_server_runs() {
         "the bridge exited but its stdout did not end: the server it started holds the pipe"
     );
 }
+
+/// `kremis_ingest` sends one signal to `POST /signal`, which creates no
+/// edge, so an agent using only it got a graph that traverse, path and
+/// intersect had nothing to follow in. `kremis_ingest_sequence` sends the
+/// signals to `POST /signals`, which links each one to the next.
+#[test]
+fn a_sequence_through_the_bridge_creates_the_edge_traverse_follows() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("kremis.db");
+    let kremis = kremis_bin();
+    let mut bridge = Bridge::start(&database, &kremis);
+
+    for (request, entity, name) in [(1, 1, "Alice"), (2, 2, "Bob")] {
+        let text = bridge.call_tool(
+            request,
+            "kremis_ingest",
+            json!({"entity_id": entity, "attribute": "name", "value": name}),
+        );
+        assert!(text.starts_with("Ingested successfully"), "{text}");
+    }
+    let status = bridge.call_tool(3, "kremis_status", json!({}));
+    assert!(
+        status.contains("Nodes: 2") && status.contains("Edges: 0"),
+        "{status}"
+    );
+
+    let ingested = bridge.call_tool(
+        4,
+        "kremis_ingest_sequence",
+        json!({"signals": [
+            {"entity_id": 1, "attribute": "knows", "value": "Bob"},
+            {"entity_id": 2, "attribute": "role", "value": "engineer"}
+        ]}),
+    );
+    assert_eq!(ingested, "Ingested 2 signals. Node IDs, in order: [0, 1]");
+    let status = bridge.call_tool(5, "kremis_status", json!({}));
+    assert!(
+        status.contains("Nodes: 2") && status.contains("Edges: 1"),
+        "{status}"
+    );
+    let traversed = bridge.call_tool(6, "kremis_traverse", json!({"node_id": 0, "depth": 2}));
+    assert!(traversed.contains("0 --(1)--> 1"), "{traversed}");
+
+    let pid = endpoint(&database)["pid"].as_u64().unwrap();
+    bridge.stop();
+    kill(pid);
+}

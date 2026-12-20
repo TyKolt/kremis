@@ -201,6 +201,30 @@ impl KremisClient {
         self.call(Method::POST, "/signal", Some(&body)).await
     }
 
+    /// POST /signals → ingest signals in order, with an edge from each
+    /// signal's entity to the next one's.
+    ///
+    /// Not idempotent: each call increments the edge weights. `call` retries
+    /// only a request that never reached the server, so it never sends this
+    /// one twice.
+    pub async fn ingest_sequence(
+        &self,
+        signals: &[(u64, &str, &str)],
+    ) -> Result<Value, ClientError> {
+        let signals: Vec<Value> = signals
+            .iter()
+            .map(|&(entity_id, attribute, value)| {
+                serde_json::json!({
+                    "entity_id": entity_id,
+                    "attribute": attribute,
+                    "value": value,
+                })
+            })
+            .collect();
+        let body = serde_json::json!({ "signals": signals });
+        self.call(Method::POST, "/signals", Some(&body)).await
+    }
+
     /// POST /query → execute a graph query (generic JSON body).
     pub async fn query(&self, request: Value) -> Result<Value, ClientError> {
         self.call(Method::POST, "/query", Some(&request)).await
