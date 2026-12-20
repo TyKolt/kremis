@@ -26,7 +26,10 @@
 > **Alpha** — Functional and tested. Breaking changes may still occur before v1.0.
 
 <p align="center">
-  <img src="assets/demo.svg" alt="A real Claude Code session using the Kremis MCP server: it records an architecture, answers a derived dependency as an inference, answers an unrecorded one as unknown, and hands over a certificate proving no such path exists in the graph" width="800">
+  <picture>
+    <source media="(max-width: 600px)" srcset="assets/demo-narrow.svg">
+    <img src="assets/demo.svg" alt="A real Claude Code session using the Kremis MCP server: it records an architecture, answers a derived dependency as an inference, answers an unrecorded one as unknown, and hands over a certificate proving no such path exists in the graph" width="800">
+  </picture>
 </p>
 
 ---
