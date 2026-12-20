@@ -2,6 +2,12 @@
 
 All notable changes to Kremis are documented in this file.
 
+## [0.27.0] - 2026-12-20
+
+### Features
+
+- *(mcp)* Kremis_certify certifies the query a tool ran and returns the certificate ([`b6b82fb`](https://github.com/TyKolt/kremis/commit/b6b82fbf182f9407ed4973fb135a2249ebfff55e))
+
 ## [0.26.0] - 2026-12-20
 
 ### Features
