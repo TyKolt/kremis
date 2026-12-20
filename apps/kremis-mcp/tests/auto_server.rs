@@ -230,6 +230,61 @@ fn bridges_start_and_share_one_server_per_database() {
     kill(restarted);
 }
 
+/// A server the bridge starts exits at once if another process still holds
+/// the database: a server shutting down after its idle timeout or a signal
+/// keeps it until it exits, and stops answering before that. The bridge used
+/// to start one server and then wait the whole start timeout for an endpoint
+/// that never came. It must start again once the database is free.
+#[test]
+fn a_bridge_starts_again_when_its_server_could_not_open_the_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("kremis.db");
+    let kremis = kremis_bin();
+
+    // A server holds the database, and its endpoint file is gone: to the
+    // bridge it looks like a database no server answers for.
+    let mut holder = Command::new(&kremis)
+        .arg("--quiet")
+        .arg("--database")
+        .arg(&database)
+        .args(["server", "--port", "0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start the server that holds the database");
+    let deadline = Instant::now() + REPLY_TIMEOUT;
+    let endpoint_file = {
+        let mut path = database.as_os_str().to_owned();
+        path.push(".endpoint");
+        PathBuf::from(path)
+    };
+    while !endpoint_file.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the holding server never started"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::fs::remove_file(&endpoint_file).unwrap();
+
+    // Free the database two seconds after the bridge's first server has
+    // failed to open it, well inside the bridge's start timeout.
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        holder.kill().unwrap();
+        holder.wait().unwrap();
+    });
+
+    let mut bridge = Bridge::start(&database, &kremis);
+    let status = bridge.call_tool(1, "kremis_status", json!({}));
+    release.join().unwrap();
+    assert!(status.contains("Nodes: 0"), "{status}");
+    let pid = endpoint(&database)["pid"].as_u64().unwrap();
+    bridge.stop();
+    kill(pid);
+}
+
 /// The server a bridge starts outlives the bridge, so it must not hold the
 /// bridge's stdio: those are the MCP client's pipes. On Windows a child
 /// inherits every inheritable handle of its parent, and the bridge's stdio

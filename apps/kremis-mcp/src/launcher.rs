@@ -15,6 +15,7 @@
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 /// A server started by the bridge stops after this long without a request.
@@ -24,6 +25,10 @@ pub const IDLE_TIMEOUT_SECS: u64 = 1800;
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
+/// Pause before starting again a server that exited before serving, so a
+/// database held for long (by a CLI command, say) is not hit with a start
+/// every poll.
+const RESTART_DELAY: Duration = Duration::from_millis(500);
 
 /// Finds, or starts, the server for one database.
 #[derive(Debug, Clone)]
@@ -49,12 +54,8 @@ impl Launcher {
         if let Some(url) = self.live_url(http).await {
             return Ok(url);
         }
-        self.start()?;
-
-        // Two bridges can get here at once. Both start a server; redb lets
-        // one of them open the database and the other exits, so both bridges
-        // end up waiting for the same endpoint file.
         let deadline = Instant::now() + START_TIMEOUT;
+        let mut server = self.start()?;
         loop {
             if let Some(url) = self.live_url(http).await {
                 return Ok(url);
@@ -66,6 +67,25 @@ impl Launcher {
                     START_TIMEOUT.as_secs(),
                     log_path(&self.database).display()
                 ));
+            }
+            // A server that exits without publishing an endpoint could not
+            // open the database, because another process held it. Either a
+            // second bridge started a server at the same moment and that one
+            // won (the next check finds its endpoint), or a server was still
+            // shutting down after its idle timeout or a signal: it stops
+            // answering before it releases the database, and releases it when
+            // it exits. So start again, until the deadline.
+            if matches!(server.try_recv(), Ok(()) | Err(TryRecvError::Disconnected)) {
+                tokio::time::sleep(RESTART_DELAY).await;
+                if let Some(url) = self.live_url(http).await {
+                    return Ok(url);
+                }
+                tracing::info!(
+                    database = %self.database.display(),
+                    "the started server exited before serving, starting it again"
+                );
+                server = self.start()?;
+                continue;
             }
             tokio::time::sleep(POLL_INTERVAL).await;
         }
@@ -84,7 +104,8 @@ impl Launcher {
     }
 
     /// Start `kremis server` for the database, detached from this process.
-    fn start(&self) -> Result<(), String> {
+    /// The receiver gets a message, or disconnects, when the server exits.
+    fn start(&self) -> Result<Receiver<()>, String> {
         if let Some(parent) = self.database.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -134,11 +155,13 @@ impl Launcher {
 
         // Reap the server when it exits (idle, or after losing the database
         // to another server) so it does not linger as a zombie while this
-        // bridge runs.
+        // bridge runs, and tell `ensure` it is gone.
+        let (exited, server) = channel();
         std::thread::spawn(move || {
             let _ = child.wait();
+            let _ = exited.send(());
         });
-        Ok(())
+        Ok(server)
     }
 }
 
