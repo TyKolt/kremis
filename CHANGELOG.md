@@ -2,6 +2,16 @@
 
 All notable changes to Kremis are documented in this file.
 
+## [0.24.0] - 2026-12-20
+
+### Features
+
+- *(mcp)* Kremis_ingest_sequence relates entities through the MCP bridge ([`617e5f4`](https://github.com/TyKolt/kremis/commit/617e5f42604109196d32a73e99ad5ede2b1cf0a5))
+
+### Documentation
+
+- *(api)* POST /signals links every pair of adjacent signals ([`3a02284`](https://github.com/TyKolt/kremis/commit/3a022845b5259c7beb2dce05773c658914bd0ef6))
+
 ## [0.23.2] - 2026-12-20
 
 ### Bug Fixes
