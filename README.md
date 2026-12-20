@@ -263,19 +263,19 @@ cargo fmt --all -- --check
 <!-- BENCHMARK-START -->
 ## Benchmarks
 
-> Auto-generated on CI runners — 2026-12-19.
+> Auto-generated on CI runners — 2026-12-20.
 
 | Operation | Linux | Windows | macOS |
 |-----------|------:|------:|------:|
-| Node insertion (100K) | 18.86 ms ±0.07 | 16.02 ms ±0.59 | 20.36 ms ±3.69 |
-| Signal ingestion (10K batch) | 9.38 ms ±0.06 | 7.68 ms ±0.44 | 7.25 ms ±0.56 |
-| Graph traversal (depth 50, 1K nodes) | 2.0 µs ±0.0 | 2.4 µs ±0.0 | 2.3 µs ±0.1 |
-| Strongest path (1K nodes) | 163.4 µs ±0.7 | 130.1 µs ±10.0 | 190.5 µs ±10.7 |
-| Canonical export (1K nodes) | 57.0 µs ±0.3 | 63.6 µs ±23.5 | 59.5 µs ±8.4 |
-| Canonical import (10K nodes) | 2.86 ms ±0.01 | 2.74 ms ±0.06 | 3.22 ms ±0.28 |
-| Redb signal ingestion (1K, one commit) | 3.37 ms ±0.07 | 15.17 ms ±1.90 | 5.97 ms ±1.04 |
-| Redb node insertion (1K, one commit each) | 229.77 ms ±0.20 | 9.5 s ±0.5 | 696.74 ms ±132.47 |
-| Redb traversal (depth 10, 1K nodes) | 4.5 µs ±0.0 | 6.9 µs ±0.2 | 5.3 µs ±0.1 |
+| Node insertion (100K) | 18.98 ms ±0.11 | 12.22 ms ±0.65 | 24.88 ms ±5.57 |
+| Signal ingestion (10K batch) | 9.43 ms ±0.03 | 6.32 ms ±0.55 | 7.19 ms ±0.42 |
+| Graph traversal (depth 50, 1K nodes) | 2.0 µs ±0.0 | 1.7 µs ±0.0 | 2.8 µs ±0.6 |
+| Strongest path (1K nodes) | 163.8 µs ±0.8 | 88.2 µs ±1.8 | 196.5 µs ±28.5 |
+| Canonical export (1K nodes) | 57.5 µs ±1.2 | 45.4 µs ±7.7 | 61.0 µs ±8.1 |
+| Canonical import (10K nodes) | 2.89 ms ±0.01 | 2.14 ms ±0.03 | 2.98 ms ±0.20 |
+| Redb signal ingestion (1K, one commit) | 3.47 ms ±0.08 | 16.63 ms ±1.95 | 4.90 ms ±0.57 |
+| Redb node insertion (1K, one commit each) | 209.77 ms ±0.17 | 12.0 s ±0.2 | 752.51 ms ±215.62 |
+| Redb traversal (depth 10, 1K nodes) | 4.5 µs ±0.0 | 5.9 µs ±0.1 | 5.0 µs ±0.7 |
 
 > The ± is criterion's deviation within a single run. Spread *between* runs
 > on hosted CI is wider still, because the runners themselves vary: figures
