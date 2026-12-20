@@ -2,6 +2,12 @@
 
 All notable changes to Kremis are documented in this file.
 
+## [0.23.2] - 2026-12-20
+
+### Bug Fixes
+
+- *(mcp)* A bridge gave up when the server it started could not open the database ([`a21d973`](https://github.com/TyKolt/kremis/commit/a21d973096661537ebeea3bf22170589621deb27))
+
 ## [0.23.1] - 2026-12-20
 
 ### Bug Fixes
