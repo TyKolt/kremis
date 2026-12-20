@@ -1,0 +1,44 @@
+{
+  "title": "claude — kremis MCP server",
+  "alt": "A Claude Code session using the Kremis MCP server: it records an architecture, answers a dependency it can derive as an inference, answers one nobody recorded as unknown, and hands over a certificate proving that no such path exists in the graph.",
+  "footer": "real Claude Code session, abridged · {model} · kremis {kremis} · graph empty at start · recorded {recorded}",
+  "caption": [
+    "Every answer says where it comes from: fact, inference, or unknown.",
+    "An absence comes with a certificate: same graph, same bytes."
+  ],
+  "hold_seconds": 5.0,
+  "turns": [
+    {
+      "prompt": "Remember our architecture: checkout calls payments, payments writes to postgres, and search reads from elasticsearch.",
+      "hide_tools": [
+        "kremis_status"
+      ],
+      "sentences": [
+        "I saved the architecture in the Kremis graph"
+      ]
+    },
+    {
+      "prompt": "Does checkout end up depending on postgres?",
+      "sentences": [
+        "Yes. Checkout depends on postgres indirectly. The graph path is checkout (1) → payments (2) → postgres (3)."
+      ]
+    },
+    {
+      "prompt": "And does checkout depend on elasticsearch?",
+      "sentences": [
+        "No. The graph has no path from checkout (1) to elasticsearch (5).",
+        "This only reflects what I recorded."
+      ]
+    },
+    {
+      "prompt": "Can you give me a proof of that, one I can show to someone else?",
+      "hide_tools": [
+        "kremis_hash"
+      ],
+      "sentences": [
+        "Here's the certificate. It proves there is no path from checkout (1) to elasticsearch (5).",
+        "Someone who holds the graph state with that hash can run the same query and get the same bytes."
+      ]
+    }
+  ]
+}

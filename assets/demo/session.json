@@ -1,0 +1,121 @@
+{
+  "model": "claude-sonnet-5-5",
+  "kremis": "0.27.0",
+  "recorded": "2026-12-20",
+  "turns": [
+    {
+      "prompt": "Remember our architecture: checkout calls payments, payments writes to postgres, and search reads from elasticsearch.",
+      "events": [
+        {
+          "text": "I'll check the graph's current state first, so I don't overwrite anything that's already there."
+        },
+        {
+          "tool": "kremis_status",
+          "input": {},
+          "result": "Graph Status:\n  Nodes: 0\n  Edges: 0\n  Stable edges: 0\n  Density: 0 millionths"
+        },
+        {
+          "text": "The graph is empty, so I'll record the architecture there."
+        },
+        {
+          "tool": "kremis_ingest_sequence",
+          "input": {
+            "signals": [
+              {
+                "entity_id": 1,
+                "attribute": "name",
+                "value": "checkout"
+              },
+              {
+                "entity_id": 2,
+                "attribute": "name",
+                "value": "payments"
+              },
+              {
+                "entity_id": 3,
+                "attribute": "name",
+                "value": "postgres"
+              }
+            ]
+          },
+          "result": "Ingested 3 signals. Entity IDs, in order: [1, 2, 3]"
+        },
+        {
+          "tool": "kremis_ingest_sequence",
+          "input": {
+            "signals": [
+              {
+                "entity_id": 4,
+                "attribute": "name",
+                "value": "search"
+              },
+              {
+                "entity_id": 5,
+                "attribute": "name",
+                "value": "elasticsearch"
+              }
+            ]
+          },
+          "result": "Ingested 2 signals. Entity IDs, in order: [4, 5]"
+        },
+        {
+          "text": "I saved the architecture in the Kremis graph:\n\n- **1 checkout** → **2 payments** → **3 postgres**\n- **4 search** → **5 elasticsearch**\n\nEach entity has a `name` attribute. The edges point in the direction of the call, read or write: checkout calls payments, payments writes to postgres, and search reads from elasticsearch.\n\nI couldn't write to the file-based memory, because I don't have a file-writing tool in this session. The graph is the only place this is stored. I haven't run a traverse or path query to check the edges."
+        }
+      ]
+    },
+    {
+      "prompt": "Does checkout end up depending on postgres?",
+      "events": [
+        {
+          "tool": "kremis_path",
+          "input": {
+            "start_entity": 1,
+            "end_entity": 3
+          },
+          "result": "Path: [1 -> 2 -> 3]\nGrounding: inference"
+        },
+        {
+          "text": "Yes. Checkout depends on postgres indirectly. The graph path is checkout (1) → payments (2) → postgres (3). Checkout never touches postgres directly. It gets there through payments, so a postgres outage would break checkout's payment flow.\n\nThe tool labels this result \"inference\", because the path follows edges I recorded and wasn't stated as a fact. I haven't certified it. I can run `kremis_certify` on the path query if you want a verifiable proof."
+        }
+      ]
+    },
+    {
+      "prompt": "And does checkout depend on elasticsearch?",
+      "events": [
+        {
+          "tool": "kremis_path",
+          "input": {
+            "start_entity": 1,
+            "end_entity": 5
+          },
+          "result": "Not found.\nGrounding: unknown\nReason: no_path"
+        },
+        {
+          "text": "No. The graph has no path from checkout (1) to elasticsearch (5). Elasticsearch is only reachable through search (4), and nothing connects checkout to search. The two flows are separate: checkout → payments → postgres, and search → elasticsearch.\n\nThis only reflects what I recorded. If checkout reaches search through something I didn't record, such as a product lookup, the graph wouldn't show it. I can run `kremis_certify` on this query if you want a verifiable proof of absence."
+        }
+      ]
+    },
+    {
+      "prompt": "Can you give me a proof of that, one I can show to someone else?",
+      "events": [
+        {
+          "tool": "kremis_certify",
+          "input": {
+            "query": "path",
+            "start_entity": 1,
+            "end_entity": 5
+          },
+          "result": "Proof of absence: no path from entity 1 to entity 5\nState hash: c52b4166bf0ff53609b393921e868b8ea7809fb3ce08ceb3f93e367693fb4dc6\nCertificate (KVQC, base64): JQAAAEtWUUMBxStBZr8P9TYJs5OSHoaLjqeAn7POCM6z+T42dpP7TcYSc3Ryb25nZXN0X3BhdGg6MDo0AAAAB3Vua25vd24=\nRe-verifiable offline: the graph state with this hash recomputes the same bytes."
+        },
+        {
+          "tool": "kremis_hash",
+          "input": {},
+          "result": "Graph hash (BLAKE3): c52b4166bf0ff53609b393921e868b8ea7809fb3ce08ceb3f93e367693fb4dc6"
+        },
+        {
+          "text": "Here's the certificate. It proves there is no path from checkout (1) to elasticsearch (5).\n\n**Query:** strongest path from entity 1 to entity 5\n**Result:** proof of absence, no path\n**Graph state hash (BLAKE3):**\n```\nc52b4166bf0ff53609b393921e868b8ea7809fb3ce08ceb3f93e367693fb4dc6\n```\n**Certificate (KVQC, base64):**\n```\nJQAAAEtWUUMBxStBZr8P9TYJs5OSHoaLjqeAn7POCM6z+T42dpP7TcYSc3Ryb25nZXN0X3BhdGg6MDo0AAAAB3Vua25vd24=\n```\n\nSomeone who holds the graph state with that hash can run the same query and get the same bytes. The current graph hash matches the certificate's hash, so the certificate was made against the current state.\n\n- **Graph state:** the certificate proves absence only in the graph with that hash. If anyone adds edges, the hash changes and the certificate no longer applies to the new state.\n- **Sharing:** to let someone else verify it, you need to give them the graph state itself, which is the five named entities and the three edges I recorded. The hash and certificate alone don't let them check anything.\n- **Scope:** the proof covers the graph, not your real system. It's only as accurate as the architecture you gave me."
+        }
+      ]
+    }
+  ]
+}
