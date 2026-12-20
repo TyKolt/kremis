@@ -2,6 +2,16 @@
 
 All notable changes to Kremis are documented in this file.
 
+## [0.26.0] - 2026-12-20
+
+### Features
+
+- *(release)* Ship kremis.mcpb and publish it to the MCP Registry ([`d7b6420`](https://github.com/TyKolt/kremis/commit/d7b6420100f8109896c0a14fbe60764488954263))
+
+### Documentation
+
+- Document the prebuilt release archives ([`d0d4320`](https://github.com/TyKolt/kremis/commit/d0d4320da9717d73c08917a05bd0dc57e0c4f2ee))
+
 ## [0.25.0] - 2026-12-20
 
 ### Features
