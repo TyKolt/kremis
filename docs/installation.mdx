@@ -1,8 +1,67 @@
 ---
 title: "Installation"
-description: "Build Kremis from source or run with Docker."
+description: "Download a prebuilt release, build Kremis from source, or run with Docker."
 icon: "wrench"
 ---
+
+## Prebuilt Binaries
+
+Every [release](https://github.com/TyKolt/kremis/releases/latest) attaches one
+archive per platform and a `checksums.txt`. Each archive holds both binaries,
+`kremis` and `kremis-mcp`, plus `README.md` and `LICENSE`. No Rust toolchain is
+needed.
+
+| Platform | Target |
+|----------|--------|
+| Linux x86_64 | `x86_64-unknown-linux-gnu` (`.tar.gz`) |
+| macOS Apple Silicon | `aarch64-apple-darwin` (`.tar.gz`) |
+| macOS Intel | `x86_64-apple-darwin` (`.tar.gz`) |
+| Windows x86_64 | `x86_64-pc-windows-msvc` (`.zip`) |
+
+Set `VERSION` to the tag of the release you want (`v` followed by the version
+number, as shown on the release page).
+
+### Linux and macOS
+
+```bash
+VERSION=<release tag>
+TARGET=x86_64-unknown-linux-gnu   # or aarch64-apple-darwin, x86_64-apple-darwin
+curl -LO https://github.com/TyKolt/kremis/releases/download/$VERSION/kremis-$VERSION-$TARGET.tar.gz
+curl -LO https://github.com/TyKolt/kremis/releases/download/$VERSION/checksums.txt
+
+sha256sum kremis-$VERSION-$TARGET.tar.gz              # macOS: shasum -a 256
+grep kremis-$VERSION-$TARGET.tar.gz checksums.txt     # the two hashes must match
+
+mkdir -p ~/.kremis/bin
+tar xzf kremis-$VERSION-$TARGET.tar.gz -C ~/.kremis/bin
+~/.kremis/bin/kremis --version
+```
+
+### Windows (PowerShell)
+
+```powershell
+$VERSION = "<release tag>"
+$ZIP = "kremis-$VERSION-x86_64-pc-windows-msvc.zip"
+Invoke-WebRequest "https://github.com/TyKolt/kremis/releases/download/$VERSION/$ZIP" -OutFile $ZIP
+Invoke-WebRequest "https://github.com/TyKolt/kremis/releases/download/$VERSION/checksums.txt" -OutFile checksums.txt
+
+(Get-FileHash $ZIP -Algorithm SHA256).Hash.ToLower()
+Select-String $ZIP checksums.txt                      # the two hashes must match
+
+Expand-Archive $ZIP -DestinationPath $HOME\.kremis\bin
+& $HOME\.kremis\bin\kremis.exe --version
+```
+
+Keep `kremis-mcp` in the same directory as `kremis`: the MCP bridge starts the
+server from the binary next to it. To connect an AI assistant, continue with
+[MCP Setup](/mcp/setup).
+
+<Note>
+  The binaries are not code-signed. On macOS, Gatekeeper may refuse a binary
+  extracted from an archive that a browser downloaded. Download with `curl` as
+  above, or clear the attribute:
+  `xattr -d com.apple.quarantine ~/.kremis/bin/kremis ~/.kremis/bin/kremis-mcp`.
+</Note>
 
 ## From Source
 

@@ -6,10 +6,13 @@ icon: "gear"
 
 ## Prerequisites
 
-The `kremis-mcp` and `kremis` binaries, side by side: build them from source or
-extract both from a release archive. You do not need to start a server.
+The `kremis-mcp` and `kremis` binaries, side by side. You do not need to start a
+server.
 
-## Build
+- **Prebuilt**: extract a release archive, which holds both. See
+  [Prebuilt Binaries](/installation#prebuilt-binaries); the examples there put
+  them in `~/.kremis/bin`.
+- **From source**:
 
 ```bash
 cargo build -p kremis -p kremis-mcp --release
@@ -66,6 +69,9 @@ Add to your `claude_desktop_config.json`:
 
 ```bash
 claude mcp add kremis -- /path/to/kremis-mcp
+
+# with a prebuilt release extracted to ~/.kremis/bin
+claude mcp add kremis -- ~/.kremis/bin/kremis-mcp
 ```
 
 Or add to your `.mcp.json` — here with one database per project:

@@ -174,7 +174,9 @@ Caveats, the counter-experiment, the noise in the curve, and the ground truth ar
 
 ## Quick Start
 
-Requires **Rust 1.89+** and Cargo.
+Prebuilt binaries for Linux x86_64, macOS (Apple Silicon and Intel) and Windows x86_64 are attached to every [release](https://github.com/TyKolt/kremis/releases/latest), both `kremis` and `kremis-mcp` in one archive: see [Installation](https://kremis.mintlify.app/installation#prebuilt-binaries).
+
+To build from source you need **Rust 1.89+** and Cargo.
 
 ```bash
 git clone https://github.com/TyKolt/kremis.git
