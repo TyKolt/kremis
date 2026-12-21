@@ -37,7 +37,7 @@ toml = { workspace = true }
 
 # Keeps the bridge's stdio out of the server it starts (src/launcher.rs).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
