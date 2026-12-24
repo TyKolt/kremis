@@ -170,6 +170,30 @@ every scale measured.
 python benchmark/run.py --world horizon
 ```
 
+### When models write the graph
+
+Both tables above ingest the registry itself, so their zero says nothing about a graph
+that a model fills. The third part of the benchmark measures that case: four hosted
+models answer the long-horizon questions, and every chain they assert is ingested, true
+or not. An edge weighs as many models as asserted it.
+
+| Edges kept | Right answers | False yes |
+|------------|--------------:|----------:|
+| asserted by any model | 30 / 30 | 14 / 60 |
+| asserted by at least 2 | 30 / 30 | 1 / 60 |
+| asserted by at least 3 | 12 / 30 | 0 / 60 |
+
+Unfiltered, the graph says a false yes more often than the model that misled it. That
+model answered 5 questions with an invented chain; the graph, walking the hops that
+model wrote, says yes to 9 more — 6 through one invented chain alone, 3 by joining hops
+of several replies. A weight threshold (`traverse_filtered` with `min_weight`) removes the
+errors a model makes alone and keeps the one that two models share. It is a knob with a
+measured curve, not a guarantee.
+
+```bash
+python benchmark/pool.py                        # no model, no key: the replies ship with it
+```
+
 Caveats, the counter-experiment, the noise in the curve, and the ground truth are in
 [`benchmark/README.md`](benchmark/README.md).
 

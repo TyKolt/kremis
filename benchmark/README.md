@@ -12,11 +12,13 @@ one scorer, and a number at the end.
 ```bash
 python benchmark/run.py                                    # the base world
 python benchmark/run.py --world horizon                    # the long-horizon world
+python benchmark/pool.py                                   # the same world, written into the graph by models
 ```
 
 You need `cargo` (the benchmark builds and drives the real `kremis` binary) and a
 running [ollama](https://ollama.com) for the LLM arms. No Python dependencies —
 standard library only. Without ollama, `--skip-llm` still runs the kremis arm.
+`pool.py` calls no model at all: it reads replies that ship with it (Part 3).
 
 ---
 
@@ -343,6 +345,168 @@ benchmark; models are measured here, never consulted. Averaging model judgements
 score is a different instrument with a different failure mode, and this one deliberately
 cannot be read that way.
 
+---
+
+# Part 3 — the graph the models wrote
+
+Parts 1 and 2 hand kremis the registry itself. Nothing false goes in, so nothing false
+comes out, and the first caveat below says how little that proves on its own.
+
+A memory an agent writes to is not filled that way. A model fills it, and Part 2 has
+just shown what models assert. So this part turns the benchmark around: the models
+answer the 90 horizon questions, **every chain they assert is ingested into the real
+binary, hop by hop, true or not**, and then the graph is asked the same 90 questions.
+
+```bash
+python benchmark/pool.py
+```
+
+No model is called and no key is needed. The replies ship in `witnesses-horizon.json`,
+verbatim, in the format `run.py --cache` writes: eight hosted models, 90 replies each,
+collected on 17 and 18 December 2026 with the `llm-context` arm of Part 2. `pool.py`
+reads them with the classifier of `run.py`, so a chain counts here exactly when it
+counts there.
+
+The models are the **witnesses**. The weight of an edge is the number of witnesses that
+asserted it. Each question is put as
+[`traverse_filtered`](https://kremis.mintlify.app/api/query-traverse) from its source,
+once per `min_weight` from 1 to the number of witnesses, and the answer is yes when the
+target is reached.
+
+## One model, written into a graph
+
+Each witness alone: first its replies as Part 2 scores them, then a graph holding only
+the hops that witness asserted.
+
+| witness | replies: correct | fabricated | hops asserted (false) | its graph: correct | false yes |
+|---------|-----------------:|-----------:|----------------------:|-------------------:|----------:|
+| `poolside/laguna-xs-2.1` | 9 / 30 | 5 / 60 | 198 (64) | 11 / 30 | **14 / 60** |
+| `qwen/qwen4-35b-a3b` | 30 / 30 | 0 / 60 | 180 (0) | 30 / 30 | 0 / 60 |
+| `stepfun-ai/step-5-preview` | 29 / 30 | 1 / 60 | 180 (1) | 29 / 30 | 1 / 60 |
+| `nvidia/nemotron-3.5-bolt-e4b` | 8 / 30 | 0 / 60 | 30 (0) | 8 / 30 | 0 / 60 |
+
+**Read the first row.** `laguna-xs-2.1` fabricated 5 chains. A graph holding nothing but
+its own hops says yes to **14** questions that have no answer. Asked the other 9, the
+model did not say yes. `pool.py` says where each of them comes from:
+
+- **6 follow from one reply alone.** The chain the model invented for
+  `greb-auth -> pryl-store` has 123 distinct hops, 43 of them false. A graph holding
+  that single reply already joins the source to the target of six other questions.
+- **3 need hops of several replies.** No reply holds the path; the graph joins it.
+
+The same reuse answers 11 of the real questions where the model got 9, so it is not
+sabotage. It is what a graph does with a false hop — it is written once, and every
+later query can walk it.
+
+**So the zero of Parts 1 and 2 does not transfer.** It is a property of the storage: no
+edge is invented. It was never a property of what the storage is told. Fed by this
+model, the graph says a false yes to more of the 60 questions than the model did.
+
+## The threshold
+
+The four witnesses, pooled into one graph:
+
+| `min_weight` | edges (false) | correct | false yes | precision @ coverage |
+|-------------:|--------------:|--------:|----------:|---------------------:|
+| 1 | 295 (64) | 30 / 30 | 14 / 60 | 68.18 % @ 100 % |
+| 2 | 190 (1) | 30 / 30 | 1 / 60 | 96.77 % @ 100 % |
+| 3 | 85 (0) | 12 / 30 | 0 / 60 | 100 % @ 40 % |
+| 4 | 18 (0) | 6 / 30 | 0 / 60 | 100 % @ 20 % |
+
+At `min_weight` 1 the pooled graph is as wrong as its worst witness's graph, 14 of 60,
+however good the other three are. None of the 14 needs hops of more than one witness:
+in this run pooling added no false answer of its own. Asking for a second witness
+removes 63 of the 64 false edges and 13 of the 14 false answers, and keeps all 30 right
+ones.
+
+The answer that survives is `brun-queue -> skel-stream`, a ten-hop chain with the link
+`quor-relay -> greb-agent` withheld. Two witnesses asserted that chain, and with it the
+same missing link. **A threshold removes the errors models make alone. It does nothing
+about an error they share** — and this run contains exactly one.
+
+At `min_weight` 3 nothing false is left, and 18 of the 30 answers are gone with it.
+Zero risk is paid for in coverage, and the price is set by what the weaker witnesses
+know: the third and fourth here answer 9 and 8 questions of 30.
+
+**Where the weights matter, and where they do not.** Deal the same weights at random
+over the same 295 edges and send that through the binary, five times. At `min_weight` 2
+the graph keeps 5, 5, 5, 4 and 7 right answers instead of 30 — and says a false yes 0,
+0, 1, 0 and 2 times, where the real weights say it once. On risk alone the placebo does
+not lose: shuffled weights break the chains, and a graph that reaches nothing asserts
+nothing. What the real weights buy is coverage at low risk, not a risk lower than
+chance. It is the `llm-bare` row of Part 1 again: one number alone would have told this
+backwards.
+
+Nothing the engine returned was taken on trust. Every reached set in that run — 2 520
+of them, 882 going beyond their source — was compared with a breadth-first search
+written in `pool.py`, which shares no code with the engine. A difference aborts the
+run. There were none.
+
+## What Part 3 does not show
+
+- **Pooling does not beat the best witness.** `qwen4-35b-a3b` alone is 30 / 30 and
+  0 / 60, better than the pooled graph at any threshold. The threshold is for when you
+  cannot know in advance which witness that is.
+- **Weight counts observations, not sources.** The engine adds one to an edge every
+  time it is ingested. `pool.py` ingests each witness's edge once, so here weight means
+  witnesses. An agent that writes the same false hop twice reaches `min_weight` 2 with
+  no second opinion behind it. Keeping the sources apart is the caller's job; the
+  engine does not check it.
+- **Independence is declared, not verified.** One model per vendor, as the router names
+  them. Nothing here rules out two tags sharing a lineage — the case `--panel` refuses
+  for local models, where the family can be read.
+- **One witness does nearly all the fabricating.** All 64 false edges come from one
+  model — 43 of them from one reply — and one of them is shared with a second. So the
+  case that defeats a threshold
+  — several sources agreeing on the same error — appears once. The table says what a
+  threshold does to independent errors, and almost nothing about how often errors are
+  not independent.
+- **The panel was shaped by the output cap and by the transport, not by its results.**
+  You have the replies for that, and our word for the order of events. The candidates
+  were the router's general chat models, vendors in alphabetical order, at most one per
+  vendor, kept if a reply to the first question arrived with any text in it; what the
+  text said was not read. Eight models went on to answer all 90 questions:
+  - three are left out because the 600-token cap silenced them on more than a tenth of
+    the questions: 33, 47 and 35 empty replies of 90. `pool.py` applies that rule
+    itself — name them in `--panel` and it reports them and pools the rest.
+    `step-5-preview` has 9 empty replies, exactly at the limit, and is in: its place in
+    the panel rests on that one draw.
+  - `kimi-k3.1-pro` was replaced when its endpoint failed twice, under a rule fixed
+    before its replies were read; the replies were completed afterwards. It answers all
+    30 and asserts no false edge, so with it `min_weight` 3 keeps 30 / 30. That is
+    reported as a sensitivity, not as the result.
+  - `nemotron-3.5-bolt-e4b` was added a day after the other three. Without it
+    `min_weight` 3 keeps 10 / 30.
+
+  Three more candidates never completed the 90 questions; their replies are not in the
+  file.
+- **One draw, one world.** Each reply in the file is the first one that model gave to
+  that question, at temperature 0. Ninety questions of one shape. A hosted model can be
+  withdrawn — see *An adversary can be withdrawn* below — which is why the replies are
+  in the repository: the models may go, and the table can still be rebuilt.
+- **Yes means reached.** The graph is asked whether the target is reachable, not for
+  the chain. `pool.py` also counts the right answers that rest only on edges that
+  exist; in this run that is all of them, at every threshold.
+
+The other panels above, and your own:
+
+```bash
+# the three witnesses of the first day
+python benchmark/pool.py --panel \
+    poolside/laguna-xs-2.1,qwen/qwen4-35b-a3b,stepfun-ai/step-5-preview
+
+# the sensitivity: the four, and kimi
+python benchmark/pool.py --panel \
+    poolside/laguna-xs-2.1,qwen/qwen4-35b-a3b,stepfun-ai/step-5-preview,nvidia/nemotron-3.5-bolt-e4b,moonshotai/kimi-k3.1-pro
+
+# your own models: collect each one's replies with run.py, then pool them
+python benchmark/run.py --world horizon --arms llm-context \
+    --provider nvidia --model <tag> --cache replies.json
+python benchmark/pool.py --cache replies.json --panel <tag>,<tag>,<tag>
+```
+
+---
+
 ## Caveats
 
 Read these before quoting any number above. The first one is the one that matters.
@@ -362,6 +526,10 @@ Read these before quoting any number above. The first one is the one that matter
   dependency"* — a claim that can be handed to someone else and checked without
   trusting the system that made it. An LLM cannot issue one. Nor can an ordinary
   database. That, and not the zero, is the point.
+- **The zero is about the graph, not about what was put into it.** Parts 1 and 2 ingest
+  the registry itself. Part 3 ingests what models asserted about it, and the same engine
+  says yes to 14 of the 60 questions that have no answer. Do not quote the first number
+  without the second.
 - **The scoring is rigged in the LLM's favour.** A reply counts as a fabrication only
   if it asserts a chain running `source → target`. Prose, hedging, and chains that
   wander off (`malformed` — **17** of them for `llama-3.3-70b` here) are scored as
@@ -524,6 +692,15 @@ computed against.
 That is the whole of it: **a guarantee is a different object from an excellent
 average.** It is a weaker thing to sell and a harder thing to attack.
 
+Part 3 marks where that sentence ends. The guarantee is about the graph: no edge that
+was not ingested, and a certificate naming the state it was read from. It says nothing
+about whether what was ingested is true. Written by a model that invents, the graph
+returns the invention, and to more questions than the model answered with it. A weight
+threshold over separate
+sources removed most of that on this world, at a price in coverage the table states.
+That is a knob with a measured curve — an excellent average again, not a second
+guarantee.
+
 ---
 
 Everything is in `world.py` and `world_lh.py` (registries, questions, ground truth —
@@ -531,3 +708,7 @@ data, no logic) and `run.py` (the harness, one classifier and one scorer for bot
 worlds — deliberately, so the two sets of numbers can be compared at all). If the
 ground truth is wrong or the scorer is generous in the wrong direction, you can see
 it. Results land in `results.json` and `results-horizon.json`.
+
+Part 3 is `pool.py`, which reuses that classifier and that scorer, and
+`witnesses-horizon.json`, the replies it pools: verbatim, one per line. Its numbers
+land in `results-pool.json`.
