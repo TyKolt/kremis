@@ -347,12 +347,13 @@ def main() -> None:
     # Each witness alone: its replies as run.py scores them, then the same
     # replies written into a graph of their own.
     alone = {}
+    own_reached = {}
     for tag in witnesses:
         s = bench.score(world, rows[tag])
         own = {e: 1 for e in edges[tag]}
-        graph = score(world, own, sweep(world, binary, own, [1], depth,
-                                        f"alone: {tag}", checked),
-                      [1], depth)[0]
+        own_reached[tag] = sweep(world, binary, own, [1], depth,
+                                 f"alone: {tag}", checked)
+        graph = score(world, own, own_reached[tag], [1], depth)[0]
         alone[tag] = {
             "correct": sum(1 for r in rows[tag] if r["truth"] is not None
                            and r["asserted"] and r["answer"] == r["truth"]),
@@ -367,21 +368,40 @@ def main() -> None:
     reached = sweep(world, binary, counts, thresholds, depth, "pooled", checked)
     table = score(world, counts, reached, thresholds, depth)
 
-    # Where the false yes at threshold 1 comes from: a witness asserted that
-    # question, or no witness did and the graph joined hops of other chains.
-    asserted_by: dict[tuple[str, str], int] = {}
-    for tag in witnesses:
-        for r in rows[tag]:
-            if r["asserted"]:
-                key = (r["source"], r["target"])
-                asserted_by[key] = asserted_by.get(key, 0) + 1
-    witnessed = composed = 0
+    # Where the false yes at threshold 1 comes from. A witness asserted that
+    # very question. Or none did, and a graph holding one reply alone — a
+    # chain given to another question — already says yes. Or no single reply
+    # does, and the path takes hops of several; of those, the ones no single
+    # witness's graph reaches need more than one witness.
+    said = [(tag, r, {h for h in bench.hops(r["answer"]) if h[0] != h[1]})
+            for tag in witnesses for r in rows[tag] if r["asserted"]]
+    asked = {(r["source"], r["target"]) for _tag, r, _hops in said}
+    origin = {"witness_asserted": 0, "inside_one_reply": 0,
+              "across_replies": 0, "across_witnesses": 0}
+    carriers: dict[tuple[str, str, str], dict] = {}
     for _category, source, target, truth in world.questions:
-        if truth is None and target in reached[1][source]:
-            if (source, target) in asserted_by:
-                witnessed += 1
-            else:
-                composed += 1
+        if truth is not None or target not in reached[1][source]:
+            continue
+        if (source, target) in asked:
+            origin["witness_asserted"] += 1
+            continue
+        carrier = next(((tag, r, hops) for tag, r, hops in said
+                        if target in reach(hops, [source], depth)[source]),
+                       None)
+        if carrier:
+            origin["inside_one_reply"] += 1
+            tag, r, hops = carrier
+            entry = carriers.setdefault((tag, r["source"], r["target"]), {
+                "witness": tag, "question": f"{r['source']} -> {r['target']}",
+                "hops": len(hops),
+                "hops_false": sum(1 for h in hops if h not in world.edges),
+                "false_yes": 0})
+            entry["false_yes"] += 1
+        else:
+            origin["across_replies"] += 1
+            if not any(target in own_reached[tag][1][source]
+                       for tag in witnesses):
+                origin["across_witnesses"] += 1
 
     placebo = []
     for seed in range(args.seeds):
@@ -422,9 +442,17 @@ def main() -> None:
               f"{r['correct']:>5}/{n_ans:<2} {r['correct_on_real_edges']:>14} "
               f"{r['false_yes']:>7}/{n_unans:<2}   {two_numbers(r)}")
 
-    print(f"\nfalse yes at min_weight 1: {table[0]['false_yes']} — "
-          f"{witnessed} a witness asserted, {composed} the graph composed "
-          f"from hops of different chains")
+    print(f"\nfalse yes at min_weight 1: {table[0]['false_yes']}")
+    print(f"  {origin['witness_asserted']:>3}  a witness asserted that "
+          f"question")
+    print(f"  {origin['inside_one_reply']:>3}  no witness did; one reply to "
+          f"another question holds the whole path")
+    for c in carriers.values():
+        print(f"         {c['false_yes']} in {c['witness']} on "
+              f"{c['question']}: {c['hops']} hops, {c['hops_false']} false")
+    print(f"  {origin['across_replies']:>3}  no single reply does; the path "
+          f"takes hops of several ({origin['across_witnesses']} of these need "
+          f"more than one witness)")
 
     if placebo:
         print(f"\nplacebo — the same edges, the weights dealt at random "
@@ -446,8 +474,7 @@ def main() -> None:
         "binary_version": version, "world": world.key, "depth": depth,
         "cache": args.cache.name, "witnesses": witnesses, "dropped": dropped,
         "alone": alone, "pooled": table,
-        "false_yes_at_1": {"witness_asserted": witnessed,
-                           "graph_composed": composed},
+        "false_yes_at_1": {**origin, "carriers": list(carriers.values())},
         "weights": {f"{a} -> {b}": c for (a, b), c in sorted(counts.items())},
         "placebo": [{"seed": seed, "table": t}
                     for seed, t in enumerate(placebo)],

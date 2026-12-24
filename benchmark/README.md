@@ -386,15 +386,21 @@ the hops that witness asserted.
 | `nvidia/nemotron-3.5-bolt-e4b` | 8 / 30 | 0 / 60 | 30 (0) | 8 / 30 | 0 / 60 |
 
 **Read the first row.** `laguna-xs-2.1` fabricated 5 chains. A graph holding nothing but
-its own hops says yes to **14** questions that have no answer. The other 9 the model
-never asserted: the graph joined hops from different chains into paths nobody claimed.
-The same joining answers 11 of the real questions where the model got 9, so it is not
+its own hops says yes to **14** questions that have no answer. Asked the other 9, the
+model did not say yes. `pool.py` says where each of them comes from:
+
+- **6 follow from one reply alone.** The chain the model invented for
+  `greb-auth -> pryl-store` has 123 distinct hops, 43 of them false. A graph holding
+  that single reply already joins the source to the target of six other questions.
+- **3 need hops of several replies.** No reply holds the path; the graph joins it.
+
+The same reuse answers 11 of the real questions where the model got 9, so it is not
 sabotage. It is what a graph does with a false hop — it is written once, and every
 later query can walk it.
 
 **So the zero of Parts 1 and 2 does not transfer.** It is a property of the storage: no
 edge is invented. It was never a property of what the storage is told. Fed by this
-model, the graph asserts more falsehoods than the model did.
+model, the graph says a false yes to more of the 60 questions than the model did.
 
 ## The threshold
 
@@ -408,8 +414,10 @@ The four witnesses, pooled into one graph:
 | 4 | 18 (0) | 6 / 30 | 0 / 60 | 100 % @ 20 % |
 
 At `min_weight` 1 the pooled graph is as wrong as its worst witness's graph, 14 of 60,
-however good the other three are. Asking for a second witness removes 63 of the 64
-false edges and 13 of the 14 false answers, and keeps all 30 right ones.
+however good the other three are. None of the 14 needs hops of more than one witness:
+in this run pooling added no false answer of its own. Asking for a second witness
+removes 63 of the 64 false edges and 13 of the 14 false answers, and keeps all 30 right
+ones.
 
 The answer that survives is `brun-queue -> skel-stream`, a ten-hop chain with the link
 `quor-relay -> greb-agent` withheld. Two witnesses asserted that chain, and with it the
@@ -448,7 +456,8 @@ run. There were none.
   them. Nothing here rules out two tags sharing a lineage — the case `--panel` refuses
   for local models, where the family can be read.
 - **One witness does nearly all the fabricating.** All 64 false edges come from one
-  model, and one of them is shared with a second. So the case that defeats a threshold
+  model — 43 of them from one reply — and one of them is shared with a second. So the
+  case that defeats a threshold
   — several sources agreeing on the same error — appears once. The table says what a
   threshold does to independent errors, and almost nothing about how often errors are
   not independent.
@@ -686,7 +695,8 @@ average.** It is a weaker thing to sell and a harder thing to attack.
 Part 3 marks where that sentence ends. The guarantee is about the graph: no edge that
 was not ingested, and a certificate naming the state it was read from. It says nothing
 about whether what was ingested is true. Written by a model that invents, the graph
-returns the invention and composes more out of it. A weight threshold over separate
+returns the invention, and to more questions than the model answered with it. A weight
+threshold over separate
 sources removed most of that on this world, at a price in coverage the table states.
 That is a knob with a measured curve — an excellent average again, not a second
 guarantee.
