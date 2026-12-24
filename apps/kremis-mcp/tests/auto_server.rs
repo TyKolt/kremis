@@ -12,19 +12,34 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The `kremis` binary, built from this checkout.
+/// The `kremis` binary, built from this checkout, once for all the tests in
+/// this file.
 ///
 /// Cargo hands a test only its own package's binaries. Picking up a `kremis`
 /// that happens to sit in the target directory would fail on a clean
-/// checkout, and on a dirty one would test another revision. So the test asks
-/// Cargo to build it (a no-op when it is current) and uses the path Cargo
+/// checkout, and on a dirty one would test another revision. So the tests ask
+/// Cargo to build it (a no-op when it is current) and use the path Cargo
 /// reports.
+///
+/// Once, because the tests run in parallel and each of them used to ask. On
+/// macOS, Cargo 1.100 copies a binary into the target directory where other
+/// platforms hard-link it (`_link_or_copy` in `cargo-util`), so every
+/// `cargo build` removes that copy and writes it again, even one that compiles
+/// nothing. A test whose own build had returned could start its server in
+/// that gap, and the path Cargo had just reported was "No such file or
+/// directory".
 fn kremis_bin() -> PathBuf {
+    static KREMIS: OnceLock<PathBuf> = OnceLock::new();
+    KREMIS.get_or_init(build_kremis).clone()
+}
+
+fn build_kremis() -> PathBuf {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let output = Command::new(env!("CARGO"))
         .current_dir(&workspace)
