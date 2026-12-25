@@ -55,14 +55,19 @@ names() {
 }
 
 run="$(api "repos/$repo/actions/runs/$run_id" \
-  --jq '.run_attempt, .head_branch, .event, .workflow_id, .head_repository.full_name')"
+  --jq '.run_attempt, .head_branch, .event, .workflow_id, .head_repository.full_name, .run_number')"
 {
   read -r latest_attempt
   read -r branch
   read -r event
   read -r workflow_id
   read -r head_repo
+  read -r run_number
 } <<<"$run"
+if [[ ! "$run_number" =~ ^[0-9]+$ ]]; then
+  echo "run $run_id has no run number: got '$run_number'" >&2
+  exit 1
+fi
 
 # One line for each job that did not pass: id, runner id, name. Control
 # characters leave the name, which a pull request from a fork chooses.
@@ -100,13 +105,18 @@ if ((${#others[@]} > 0)); then
   exit 0
 fi
 
-# Newest first. A fork's branch can have the name of a branch here, so only
-# runs from the same repository count.
-newest="$(api -X GET "repos/$repo/actions/workflows/$workflow_id/runs" \
+# Is a newer run of the same workflow, branch and event listed? A fork's
+# branch can have the name of a branch here, so only runs from the same
+# repository count.
+#
+# The question is not whether this run is the first of the list. Seconds
+# after a run finishes, the list can come back without it, and an empty list
+# does not say that a newer run exists.
+newer="$(api -X GET "repos/$repo/actions/workflows/$workflow_id/runs" \
   -f branch="$branch" -f event="$event" -F per_page=20 \
-  --jq "[.workflow_runs[] | select(.head_repository.full_name == \"$head_repo\")][0].id // \"none\"")"
-if [[ "$newest" != "$run_id" ]]; then
-  echo "$left This is not the newest run of $branch (that is $newest). Nothing is re-run."
+  --jq "[.workflow_runs[] | select(.head_repository.full_name == \"$head_repo\" and .run_number > $run_number)][0].id // empty")"
+if [[ -n "$newer" ]]; then
+  echo "$left A newer run of $branch ($newer) has replaced this one. Nothing is re-run."
   exit 0
 fi
 
