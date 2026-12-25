@@ -1,0 +1,11 @@
+# cargo-audit configuration. `cargo audit` reads it from the project root, so
+# the scheduled audit, the release audit and a local run all ignore the same
+# advisories.
+
+[advisories]
+# Permanent exemption:
+# RUSTSEC-2026-0543, chrono is unmaintained. chrono is a non-optional
+# dependency of rmcp on every non-wasm target (and, through the chrono04
+# feature, of schemars), plus axum-test in dev. No feature turns it off: only
+# upstream can remove it. Unmaintained, not a vulnerability.
+ignore = ["RUSTSEC-2026-0543"]
