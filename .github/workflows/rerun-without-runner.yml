@@ -1,0 +1,36 @@
+name: Rerun Without Runner
+
+# GitHub cancels a job that no hosted runner took within about 15 minutes. The
+# job ran no step and nothing was wrong with the commit, but the run is red.
+# This workflow runs such jobs again. When it does and when it does not is in
+# .github/scripts/rerun-without-runner.sh.
+#
+# workflow_run takes this file and the script from the default branch, never
+# from the pull request whose run finished.
+on:
+  workflow_run:
+    workflows: [CI, Benchmark, Release]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  rerun:
+    name: Rerun jobs left without a runner
+    if: github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Re-run the failed jobs.
+      actions: write
+      # Read the annotation GitHub leaves on a job that got no runner.
+      checks: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rerun jobs left without a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: bash .github/scripts/rerun-without-runner.sh "$RUN_ID" "$RUN_ATTEMPT"
