@@ -3,19 +3,22 @@ name: Security Audit
 # Per la raccomandazione RustSec, l'audit gira solo quando le dipendenze
 # cambiano (paths su Cargo.toml/Cargo.lock) piu' un controllo giornaliero
 # che intercetta nuove advisory pubblicate contro dipendenze gia' presenti.
-# In questo modo non si paga la compilazione di cargo-audit (~3m) su ogni
-# commit code-only, senza perdere copertura di sicurezza.
+# In questo modo l'audit non gira su ogni commit code-only, senza perdere
+# copertura di sicurezza. .cargo/audit.toml e' fra i paths perche' decide
+# l'esito quanto il lockfile: elenca le advisory ignorate.
 on:
   push:
     branches: [main]
     paths:
       - "**/Cargo.toml"
       - "**/Cargo.lock"
+      - ".cargo/audit.toml"
   pull_request:
     branches: [main]
     paths:
       - "**/Cargo.toml"
       - "**/Cargo.lock"
+      - ".cargo/audit.toml"
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
@@ -27,19 +30,15 @@ jobs:
   audit:
     name: Security Audit
     runs-on: ubuntu-latest
-    permissions:
-      checks: write
-      contents: read
-      issues: write
     steps:
       - uses: actions/checkout@v7
-      - uses: rustsec/audit-check@v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          # Permanent Exemption:
-          # RUSTSEC-2026-0543 chrono unmaintained -- dipendenza NON opzionale
-          # di rmcp su ogni target non-wasm (e, via la feature chrono04, di
-          # schemars), piu' axum-test in dev. Nessuna feature la spegne: e'
-          # rimovibile solo upstream. Unmaintained, non una vulnerabilita'.
-          # Senza questo ignore l'action ricrea l'issue ogni giorno.
-          ignore: RUSTSEC-2026-0543
+      # Upstream non pubblica tag: fissata per commit, come cosign-installer.
+      - uses: rustsec/actions/cargo-audit-install@1d0b89e904527e962e0423d2add11ea2208817bc # main
+      # Le advisory ignorate stanno in .cargo/audit.toml, non qui.
+      #
+      # Una vulnerabilita' fa fallire ogni run. Le advisory informative
+      # (unmaintained, unsound, yanked) fanno fallire solo il controllo
+      # giornaliero e quello manuale: su push e PR restano avvisi, cosi' una
+      # modifica non si ferma per un'advisory che non ha introdotto.
+      - name: cargo audit
+        run: cargo audit ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '--deny warnings' || '' }}

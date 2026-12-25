@@ -36,13 +36,12 @@ jobs:
   audit:
     name: Security Audit
     runs-on: ubuntu-latest
-    permissions:
-      checks: write
     steps:
       - uses: actions/checkout@v7
-      - uses: rustsec/audit-check@v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      # Upstream publishes no tags: pinned by commit, like cosign-installer.
+      - uses: rustsec/actions/cargo-audit-install@1d0b89e904527e962e0423d2add11ea2208817bc # main
+      # Ignored advisories live in .cargo/audit.toml, shared with audit.yml.
+      - run: cargo audit
 
   build-release:
     name: Build Release (${{ matrix.target }})
