@@ -1,11 +1,11 @@
 name: Security Audit
 
-# Per la raccomandazione RustSec, l'audit gira solo quando le dipendenze
-# cambiano (paths su Cargo.toml/Cargo.lock) piu' un controllo giornaliero
-# che intercetta nuove advisory pubblicate contro dipendenze gia' presenti.
-# In questo modo l'audit non gira su ogni commit code-only, senza perdere
-# copertura di sicurezza. .cargo/audit.toml e' fra i paths perche' decide
-# l'esito quanto il lockfile: elenca le advisory ignorate.
+# As RustSec recommends, the audit runs only when the dependencies change
+# (paths on Cargo.toml and Cargo.lock), plus a daily check that catches new
+# advisories published against dependencies already in the lockfile. A commit
+# that touches only code does not run it, and no coverage is lost.
+# .cargo/audit.toml is among the paths because it decides the result as much
+# as the lockfile does: it lists the ignored advisories.
 on:
   push:
     branches: [main]
@@ -32,13 +32,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # Upstream non pubblica tag: fissata per commit, come cosign-installer.
+      # Upstream publishes no tags: pinned by commit, like cosign-installer.
       - uses: rustsec/actions/cargo-audit-install@1d0b89e904527e962e0423d2add11ea2208817bc # main
-      # Le advisory ignorate stanno in .cargo/audit.toml, non qui.
+      # Ignored advisories live in .cargo/audit.toml, not here.
       #
-      # Una vulnerabilita' fa fallire ogni run. Le advisory informative
-      # (unmaintained, unsound, yanked) fanno fallire solo il controllo
-      # giornaliero e quello manuale: su push e PR restano avvisi, cosi' una
-      # modifica non si ferma per un'advisory che non ha introdotto.
+      # A vulnerability fails every run. An informational advisory
+      # (unmaintained, unsound, yanked) fails only the daily and the manual
+      # run. On push and pull request it stays a warning, so a change is not
+      # stopped by an advisory it did not introduce.
       - name: cargo audit
         run: cargo audit ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '--deny warnings' || '' }}
