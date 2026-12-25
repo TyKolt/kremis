@@ -38,8 +38,9 @@ fi
 MAX_ATTEMPTS=4
 # What GitHub writes on a job that never got a runner.
 NO_RUNNER="was not acquired by Runner"
-# A job that only reports on the others: it fails whenever one of them does,
-# so its failure is not a second failure.
+# A job that only reports on the others: when it runs and fails, one of them
+# did not pass, so its failure is not a second failure. When it is itself left
+# without a runner, it counts like any other job.
 GATE_JOB="CI Success"
 
 # Captured by the caller, so a failed request stops the script.
@@ -65,11 +66,10 @@ run="$(api "repos/$repo/actions/runs/$run_id" \
 
 # One line for each job that did not pass: id, runner id, name. Control
 # characters leave the name, which a pull request from a fork chooses.
-not_passed="$(api "repos/$repo/actions/runs/$run_id/attempts/$attempt/jobs?per_page=100" --jq "
+not_passed="$(api "repos/$repo/actions/runs/$run_id/attempts/$attempt/jobs?per_page=100" --jq '
   .jobs[]
-  | select(.conclusion != null and .conclusion != \"success\" and .conclusion != \"skipped\")
-  | select(.name != \"$GATE_JOB\")
-  | \"\(.id)\t\(.runner_id // 0)\t\(.name | gsub(\"[[:cntrl:]]\"; \" \"))\"")"
+  | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped")
+  | "\(.id)\t\(.runner_id // 0)\t\(.name | gsub("[[:cntrl:]]"; " "))"')"
 
 no_runner=()
 others=()
@@ -84,7 +84,7 @@ while IFS=$'\t' read -r id runner name; do
   fi
   if [[ "$messages" == *"$NO_RUNNER"* ]]; then
     no_runner+=("$name")
-  else
+  elif [[ "$name" != "$GATE_JOB" ]]; then
     others+=("$name")
   fi
 done <<<"$not_passed"
